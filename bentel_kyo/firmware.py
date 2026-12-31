@@ -470,7 +470,7 @@ class FirmwareUpgrader:
 
         for attempt in range(RESET_POLL_MAX):
             self._progress("reset_wait", attempt, RESET_POLL_MAX)
-            resp = self.read_data(0x0001, RESET_POLL_COUNT)
+            resp = self.read_data(0x0001, RESET_POLL_COUNT, retries=1)
             if resp is not None:
                 return True
 
