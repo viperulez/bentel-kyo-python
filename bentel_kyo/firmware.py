@@ -39,6 +39,12 @@ RAW_FRAME_SIZE = 130   # 128 data + 0x00 + end_flag
 FLASH_PAD_BYTE = 0xFF  # HCS08 flash erased state
 FLASH_BASE = 0x2000    # HCS08 flash starts at 0x2000
 
+# Timing constants cross-verified from Kyo_Unit.exe (Bentel official tool)
+INTER_CHUNK_DELAY_S = 0.05   # 50ms between write chunks (SleepEx(0x32))
+POST_WRITE_DELAY_S = 0.1     # 100ms after a completed chunked write
+POST_RECONNECT_DELAY_S = 0.25  # 250ms after successful reconnect (SleepEx(0xFA))
+WRITE_RETRIES = 3             # Kyo_Unit retries up to PTR_DAT_00604984 times
+
 RESET_WAIT_S = 4.0
 RESET_POLL_INTERVAL_S = 0.5
 RESET_POLL_MAX = 30    # original aborts at attempt 29 (0x1D)
@@ -259,29 +265,38 @@ class FirmwareUpgrader:
                     frame.hex(), resp.hex())
         return False
 
-    def write_data(self, address, data):
+    def write_data(self, address, data, retries=WRITE_RETRIES):
         """Write data using the standard protocol frame.
 
         Sends a single write frame (max 64 bytes) and waits for 6-byte echo.
+        Retries up to `retries` times on failure (from Kyo_Unit.exe RE).
         Returns True on success.
         """
         if len(data) > 64:
             raise ValueError(f"write_data max 64 bytes, got {len(data)}")
 
         frame = _build_write_frame(address, data)
-        self._flush_input()
-        self._send(frame)
+        for attempt in range(1, retries + 1):
+            self._flush_input()
+            self._send(frame)
 
-        if not self._wait_for_bytes(6, timeout=self._timeout_s):
-            log.warning("Write timeout at addr 0x%04X", address)
-            return False
+            if self._wait_for_bytes(6, timeout=self._timeout_s):
+                self._recv(6)
+                return True
 
-        resp = self._recv(6)
-        return True
+            if attempt < retries:
+                log.warning("Write timeout at addr 0x%04X (attempt %d/%d, retrying)",
+                            address, attempt, retries)
+                time.sleep(2.0)
+            else:
+                log.warning("Write failed at addr 0x%04X after %d attempts",
+                            address, retries)
+        return False
 
     def write_data_chunked(self, address, data):
         """Write data in 64-byte chunks (like data_helper/FUN_00474ec8).
 
+        Uses inter-chunk delay and post-write delay from Kyo_Unit.exe RE.
         Returns True on success.
         """
         offset = 0
@@ -297,6 +312,8 @@ class FirmwareUpgrader:
                 return False
             offset += CHUNK_SIZE
             self._progress("write_chunked", offset, total)
+            if offset < total:
+                time.sleep(INTER_CHUNK_DELAY_S)
 
         if remainder > 0:
             chunk = data[offset:offset + remainder]
@@ -306,33 +323,55 @@ class FirmwareUpgrader:
                 return False
             self._progress("write_chunked", total, total)
 
+        time.sleep(POST_WRITE_DELAY_S)
         return True
 
-    def read_data(self, address, count):
+    def read_data(self, address, count, retries=WRITE_RETRIES):
         """Read data using the standard protocol frame.
 
+        Retries up to `retries` times on failure (from Kyo_Unit.exe RE).
         Returns bytes on success, None on failure.
         """
         frame = _build_read_frame(address, count)
-        self._flush_input()
-        self._send(frame)
-
         expected = count + 7  # header echo (6) + data (count) + checksum (1)
-        if not self._wait_for_bytes(expected, timeout=self._timeout_s):
-            log.warning("Read timeout at addr 0x%04X", address)
-            return None
 
-        resp = self._recv(expected)
-        if len(resp) < expected:
-            return None
+        for attempt in range(1, retries + 1):
+            self._flush_input()
+            self._send(frame)
 
-        payload = resp[6:6 + count]
-        payload_chk = resp[6 + count]
-        if _checksum_byte(payload) != payload_chk:
-            log.warning("Read checksum mismatch at addr 0x%04X", address)
-            return None
+            if not self._wait_for_bytes(expected, timeout=self._timeout_s):
+                if attempt < retries:
+                    log.warning("Read timeout at addr 0x%04X (attempt %d/%d, retrying)",
+                                address, attempt, retries)
+                    time.sleep(2.0)
+                    continue
+                log.warning("Read failed at addr 0x%04X after %d attempts",
+                            address, retries)
+                return None
 
-        return bytes(payload)
+            resp = self._recv(expected)
+            if len(resp) < expected:
+                if attempt < retries:
+                    log.warning("Read short response at addr 0x%04X (attempt %d/%d)",
+                                address, attempt, retries)
+                    time.sleep(2.0)
+                    continue
+                return None
+
+            payload = resp[6:6 + count]
+            payload_chk = resp[6 + count]
+            if _checksum_byte(payload) != payload_chk:
+                if attempt < retries:
+                    log.warning("Read checksum mismatch at addr 0x%04X (attempt %d/%d)",
+                                address, attempt, retries)
+                    time.sleep(2.0)
+                    continue
+                log.warning("Read checksum mismatch at addr 0x%04X after %d attempts",
+                            address, retries)
+                return None
+
+            return bytes(payload)
+        return None
 
     def send_raw_data(self, data, size):
         """Send raw data and verify 1-byte checksum echo.
@@ -411,11 +450,13 @@ class FirmwareUpgrader:
 
         serial_init uses 9600 baud (BAUD_RATE), serial_setup_2 uses
         38400 baud (BAUD_RATE_FAST). Both use 8E1.
+        Post-reconnect delay from Kyo_Unit.exe RE (SleepEx(0xFA)).
         """
         self.close_serial()
         if baudrate is not None:
             self.ser.baudrate = baudrate
         self.ser.open()
+        time.sleep(POST_RECONNECT_DELAY_S)
 
     def wait_for_panel_reset(self):
         """Wait for the panel to reset and become responsive.
