@@ -697,8 +697,11 @@ class KyoPanel:
             return False
         if not self.activate_output(output_num):
             return False
-        time.sleep(duration_ms / 1000.0)
-        return self.deactivate_output(output_num)
+        try:
+            time.sleep(duration_ms / 1000.0)
+        finally:
+            self.deactivate_output(output_num)
+        return True
 
     def update_datetime(self, day, month, year, hour, minute, second):
         """Update panel date/time. Year is offset from 2000."""
