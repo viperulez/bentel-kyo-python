@@ -1,0 +1,174 @@
+"""
+Bentel KYO panel model definitions and memory maps.
+
+KYO8W note: only partition status (0x1502) is confirmed as KYO32G.
+All other registers (names, codes, zone config) default to KYO32 non-G
+per community code — no KYO8W config-memory trace exists yet.
+"""
+
+MODELS = {
+    'KYO4':  {'zones': 8,  'partitions': 4, 'codes': 8,  'family': 'kyo8'},
+    'KYO8':  {'zones': 8,  'partitions': 4, 'codes': 8,  'family': 'kyo8'},
+    'KYO8G': {'zones': 8,  'partitions': 4, 'codes': 8,  'family': 'kyo8'},
+    'KYO8W': {'zones': 8,  'partitions': 8, 'codes': 24, 'family': 'kyo8w'},
+    'KYO32': {'zones': 32, 'partitions': 8, 'codes': 24, 'family': 'kyo32'},
+    'KYO32G':{'zones': 32, 'partitions': 8, 'codes': 24, 'family': 'kyo32g'},
+}
+
+# Detection order: longest prefix first to avoid KYO32 matching KYO32G
+MODEL_DETECT_ORDER = ['KYO32G', 'KYO32', 'KYO8G', 'KYO8W', 'KYO8', 'KYO4']
+
+# Access codes: 3 bytes BCD per slot (KYO32), ASCII (KYO8)
+CODE_ADDR = {
+    'kyo32': 0x019E,
+    'kyo32g': 0x01B4,
+    'kyo8w': 0x019E,
+    'kyo8': 0x2E60,
+}
+
+# Zone names: 16 ASCII bytes per zone, 4 per 64-byte block
+ZONE_NAME_ADDR = {
+    'kyo32': [0x2E00, 0x2E40, 0x2E80, 0x2EC0, 0x2F00, 0x2F40, 0x2F80, 0x2FC0],
+    'kyo32g': [0x19B0, 0x19F0, 0x1A30, 0x1A70, 0x1AB0, 0x1AF0, 0x1B30, 0x1B70],
+    'kyo8w': [0x2E00, 0x2E40, 0x2E80, 0x2EC0, 0x2F00, 0x2F40, 0x2F80, 0x2FC0],
+    'kyo8': [0x3250, 0x3290],
+}
+
+# Partition names
+PART_NAME_ADDR = {
+    'kyo32': [0x2BA0, 0x2BE0],
+    'kyo32g': [0x1750, 0x1790],
+    'kyo8w': [0x2BA0, 0x2BE0],
+    'kyo8': [0x32D0],
+}
+
+# Code names
+CODE_NAME_ADDR = {
+    'kyo32': [0x3000, 0x3040, 0x3080, 0x30C0, 0x3100, 0x3140],
+    'kyo32g': [0x1BB0, 0x1BF0, 0x1C30, 0x1C70, 0x1CB0, 0x1CF0],
+    'kyo8w': [0x3000, 0x3040, 0x3080, 0x30C0, 0x3100, 0x3140],
+    'kyo8': [0x3490, 0x34D0, 0x3510, 0x3550, 0x3590, 0x35D0],
+}
+
+# Partition status register
+PARTITION_ADDR = {
+    'kyo32': 0x14EC,
+    'kyo32g': 0x1502,
+    'kyo8w': 0x1502,
+    'kyo8': 0x0E68,
+}
+
+# Zone configuration base
+ZONE_CONFIG_ADDR = {
+    'kyo32': 0x009F,
+    'kyo32g': 0x00A5,
+    'kyo8w': 0x009F,
+    'kyo8': 0x00A3,
+}
+
+# Timers register
+TIMER_ADDR = {
+    'kyo32': 0x016F,
+    'kyo32g': 0x016F,
+    'kyo8w': 0x016F,
+    'kyo8': 0x00DC,
+}
+
+# Event log — KYO32G shifts 0x16 bytes later (same delta as partition status)
+EVENT_LOG_ADDR = {
+    'kyo8': 0x0D27,
+    'kyo32': 0x0D27,
+    'kyo32g': 0x0D3D,
+    'kyo8w': 0x0D27,
+}
+EVENT_LOG_SLOTS = 256
+EVENT_LOG_RECORD_SIZE = 7
+
+# Secret ranges for memory scan masking (access codes + phone numbers)
+SECRET_RANGES = {
+    'kyo8': [(0x2E60, 0x2E8F)],
+    'kyo32g': [(0x019E, 0x020F), (0x02F8, 0x03CF)],
+    'kyo32': [(0x019E, 0x020F), (0x02F8, 0x03CF)],
+    'kyo8w': [(0x019E, 0x020F), (0x02F8, 0x03CF)],
+}
+
+ZONE_TYPE_NAMES = [
+    'Instant', 'Delayed', 'Path', '24 Hours',
+    'Duress', 'Fire', 'Switch', 'Arm Only',
+]
+
+# KYO32/32G event code ranges: 8 partitions, 32 zones, 24 codes, 128 keys
+EVENT_TYPES_KYO32 = {
+    (0x0000, 0x0007): ("Alarm Partition", True),
+    (0x0008, 0x0027): ("Alarm Zone", True),
+    (0x0028, 0x002F): ("Inactivity Area", True),
+    (0x0030, 0x0037): ("Negligence Area", True),
+    (0x0038, 0x0057): ("Zone Bypass", True),
+    (0x0058, 0x0077): ("Zone Unbypass", True),
+    (0x0078, 0x008F): ("Recognized Code", True),
+    (0x0090, 0x010F): ("Recognized Key", True),
+    (0x0110, 0x012F): ("Auto Bypass Zone", True),
+    (0x0130, 0x0137): ("Arm Partition", True),
+    (0x0138, 0x013F): ("Disarm Partition", True),
+    (0x0140, 0x0147): ("Special Arm Partition", True),
+    (0x0148, 0x014F): ("Special Disarm Partition", True),
+    (0x0150, 0x0157): ("Reset Memory Partition", True),
+    (0x0158, 0x015F): ("Coercion Disarm Area", True),
+    (0x0160, 0x0160): ("Failed Call", False),
+    (0x0168, 0x0187): ("Tamper Zone", True),
+    (0x0188, 0x01A7): ("Restore Zone", True),
+    (0x01BC, 0x01BC): ("Remote Command", False),
+}
+
+# KYO4/8/8G/8W event code ranges: 4 partitions, 8 zones, 8 codes, 16 keys
+EVENT_TYPES_KYO8 = {
+    (0x0000, 0x0003): ("Alarm Partition", True),
+    (0x0004, 0x000B): ("Alarm Zone", True),
+    (0x000C, 0x000F): ("Inactivity Area", True),
+    (0x0010, 0x0013): ("Negligence Area", True),
+    (0x0014, 0x001B): ("Zone Bypass", True),
+    (0x001C, 0x0023): ("Zone Unbypass", True),
+    (0x0024, 0x002B): ("Recognized Code", True),
+    (0x002C, 0x003B): ("Recognized Key", True),
+    (0x003C, 0x0043): ("Auto Bypass Zone", True),
+    (0x0044, 0x0047): ("Arm Partition", True),
+    (0x0048, 0x004B): ("Disarm Partition", True),
+    (0x004C, 0x004F): ("Special Arm Partition", True),
+    (0x0050, 0x0053): ("Special Disarm Partition", True),
+    (0x0054, 0x0057): ("Reset Memory Partition", True),
+    (0x0058, 0x005B): ("Coercion Disarm Area", True),
+    (0x005C, 0x005C): ("Failed Call", False),
+    (0x0060, 0x0067): ("Tamper Zone", True),
+    (0x0068, 0x006F): ("Restore Zone", True),
+    (0x0070, 0x0070): ("Remote Command", False),
+}
+
+# Backward compat alias
+EVENT_TYPES = EVENT_TYPES_KYO32
+
+# System tamper flags: (bit_position, name)
+TAMPER_BITS_KYO8 = [
+    (4, 'Panel Tamper'),
+    (5, 'False Key'),
+    (6, 'BPI Tamper'),
+    (7, 'System Tamper'),
+]
+
+TAMPER_BITS_KYO32 = [
+    (2, 'Panel Tamper'),
+    (3, 'False Key'),
+    (4, 'BPI Tamper'),
+    (5, 'System Tamper'),
+    (6, 'RF Jamming'),
+    (7, 'Wireless Tamper'),
+]
+
+WARNING_NAMES_KYO32 = [
+    "Mains Failure", "BPI Missing", "Fuse Fault", "Low Battery",
+    "Phone Line", "Default Codes", "Wireless Fault",
+]
+
+WARNING_NAMES_KYO8 = [
+    "Mains Failure", "BPI Missing", "Fuse Fault", "Low Battery",
+    "bit4", "Phone Line", "Default Codes",
+]

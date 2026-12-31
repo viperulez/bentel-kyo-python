@@ -1,0 +1,744 @@
+"""
+Bentel KYO panel serial interface.
+
+All read methods return structured data (dicts/lists).
+All write methods return bool (True = success).
+No print() calls — the caller decides how to display data.
+
+Usage:
+    panel = KyoPanel('/dev/ttyUSB0')
+    panel.connect()
+    info = panel.detect_model()       # dict or None
+    status = panel.read_sensor_status()  # dict
+    panel.close()
+"""
+
+import serial
+import time
+
+from . import protocol as proto
+from . import models
+
+
+class KyoPanel:
+    """Bentel KYO panel serial interface returning structured data."""
+
+    def __init__(self, port, verbose=False):
+        self.port = port
+        self.verbose = verbose
+        self.ser = None
+        self.model = None
+        self.model_info = None
+        self.family = None
+        self.firmware = None
+
+    def connect(self):
+        """Open serial connection."""
+        self.ser = serial.Serial(
+            port=self.port,
+            baudrate=proto.BAUD_RATE,
+            parity=proto.PARITY,
+            stopbits=proto.STOPBITS,
+            bytesize=proto.BYTESIZE,
+            timeout=proto.TIMEOUT,
+        )
+        self.ser.reset_input_buffer()
+        time.sleep(0.1)
+
+    def close(self):
+        """Close serial connection."""
+        if self.ser and self.ser.is_open:
+            self.ser.close()
+
+    def __enter__(self):
+        self.connect()
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+    # ---- LOW-LEVEL ----
+
+    def _send_recv(self, cmd, timeout=0.5):
+        """Send command and receive response (echo-stripped)."""
+        self.ser.reset_input_buffer()
+        self.ser.write(cmd)
+        self.ser.flush()
+
+        if self.verbose:
+            print(f"  TX: {cmd.hex(' ')}")
+
+        data = bytearray()
+        start = time.time()
+        last_byte = start
+
+        while (time.time() - start) < timeout:
+            n = self.ser.in_waiting
+            if n > 0:
+                data.extend(self.ser.read(n))
+                last_byte = time.time()
+            elif len(data) > len(cmd) and (time.time() - last_byte) > proto.INTER_BYTE_SILENCE:
+                break
+            else:
+                time.sleep(0.005)
+
+        if self.verbose:
+            print(f"  RX: {data.hex(' ')}")
+
+        if len(data) <= len(cmd):
+            return None
+
+        response = data[len(cmd):]
+
+        if len(response) > 1:
+            expected = sum(response[:-1]) & 0xFF
+            if expected != response[-1] and self.verbose:
+                print(f"  WARN: checksum mismatch (expected {expected:02X}, got {response[-1]:02X})")
+
+        return bytes(response)
+
+    def read_register(self, address, length, timeout=0.5):
+        """Read a register. Returns data bytes (without checksum), or None."""
+        cmd = proto.build_read_cmd(address, length)
+        resp = self._send_recv(cmd, timeout)
+        if resp is None or len(resp) < 2:
+            return None
+        return resp[:-1]
+
+    # ---- MODEL DETECTION ----
+
+    def detect_model(self):
+        """Detect panel model and firmware version.
+
+        Returns:
+            dict with keys: model, firmware, zones, partitions, codes, family
+            None if detection failed
+        """
+        resp = self._send_recv(proto.CMD_GET_VERSION, timeout=0.5)
+
+        if resp is not None and len(resp) >= 2:
+            fw_str = ''
+            for b in resp[:-1]:
+                fw_str += chr(b) if 0x20 <= b <= 0x7E else '.'
+
+            self.firmware = fw_str.strip()
+
+            for name in models.MODEL_DETECT_ORDER:
+                if fw_str.startswith(name):
+                    self.model = name
+                    self.model_info = models.MODELS[name]
+                    self.family = self.model_info['family']
+                    return {
+                        'model': self.model,
+                        'firmware': self.firmware,
+                        'zones': self.model_info['zones'],
+                        'partitions': self.model_info['partitions'],
+                        'codes': self.model_info['codes'],
+                        'family': self.family,
+                    }
+
+        # Fallback: detect from sensor response length
+        resp2 = self._send_recv(proto.CMD_GET_SENSOR, timeout=0.5)
+        if resp2 is not None:
+            rlen = len(resp2)
+            if rlen == 6:
+                self.model = 'KYO8'
+                self.model_info = models.MODELS['KYO8']
+                self.family = 'kyo8'
+            elif rlen == 12:
+                self.model = 'KYO32'
+                self.model_info = models.MODELS['KYO32']
+                self.family = 'kyo32'
+
+            if self.model:
+                return {
+                    'model': self.model,
+                    'firmware': self.firmware or '(unknown)',
+                    'zones': self.model_info['zones'],
+                    'partitions': self.model_info['partitions'],
+                    'codes': self.model_info['codes'],
+                    'family': self.family,
+                }
+
+        return None
+
+    # ---- READ COMMANDS ----
+
+    def read_sensor_status(self):
+        """Read real-time zone and partition status.
+
+        Returns:
+            dict with keys:
+                zones: list of dicts {number, alarm: bool, tamper: bool}
+                warnings: list of warning name strings
+                partition_alarms: list of partition numbers in alarm
+                system_tampers: list of system tamper name strings
+            None if read failed
+        """
+        if not self.family:
+            return None
+
+        resp = self._send_recv(proto.CMD_GET_SENSOR, timeout=0.5)
+        if resp is None:
+            return None
+
+        # Dynamic format detection from response length (community cpp:572-591).
+        # KYO8 format: 6 bytes (5 data + 1 cksum). KYO32 format: 12 bytes (11 data + 1 cksum).
+        # KYO8W may return either format depending on firmware.
+        is_kyo8 = len(resp) <= 6
+        num_zones = self.model_info['zones']
+
+        zones = []
+        if is_kyo8:
+            zone_state = resp[0]
+            zone_tamper = resp[1]
+            for i in range(num_zones):
+                zones.append({
+                    'number': i + 1,
+                    'alarm': bool((zone_state >> i) & 1),
+                    'tamper': bool((zone_tamper >> i) & 1),
+                })
+        else:
+            zone_bytes = resp[0:4]
+            tamper_bytes = resp[4:8]
+            for i in range(num_zones):
+                byte_idx = 3 - (i // 8)
+                bit_idx = i % 8
+                zones.append({
+                    'number': i + 1,
+                    'alarm': bool((zone_bytes[byte_idx] >> bit_idx) & 1),
+                    'tamper': bool((tamper_bytes[byte_idx] >> bit_idx) & 1),
+                })
+
+        warn_byte = resp[2] if is_kyo8 else resp[8]
+        warn_names = models.WARNING_NAMES_KYO8 if is_kyo8 else models.WARNING_NAMES_KYO32
+        warnings = []
+        for i, name in enumerate(warn_names):
+            if (warn_byte >> i) & 1:
+                warnings.append(name)
+
+        part_byte = resp[3] if is_kyo8 else resp[9]
+        partition_alarms = []
+        for i in range(self.model_info['partitions']):
+            if (part_byte >> i) & 1:
+                partition_alarms.append(i + 1)
+
+        tamper_byte = resp[4] if is_kyo8 else resp[10] if len(resp) > 10 else None
+        system_tampers = []
+        if tamper_byte is not None:
+            bits = models.TAMPER_BITS_KYO8 if is_kyo8 else models.TAMPER_BITS_KYO32
+            for bit_pos, name in bits:
+                if (tamper_byte >> bit_pos) & 1:
+                    system_tampers.append(name)
+
+        return {
+            'zones': zones,
+            'warnings': warnings,
+            'partition_alarms': partition_alarms,
+            'system_tampers': system_tampers,
+        }
+
+    def read_partition_status(self):
+        """Read partition arming status.
+
+        Returns:
+            dict with keys:
+                partitions: list of dicts {number, state: str}
+                siren: bool or None
+            None if read failed
+        """
+        if not self.family:
+            return None
+
+        addr = models.PARTITION_ADDR[self.family]
+        is_kyo8 = self.family == 'kyo8'
+        length = 10 if is_kyo8 else 19
+
+        data = self.read_register(addr, length, timeout=0.5)
+        if data is None:
+            return None
+
+        partitions = []
+        for i in range(self.model_info['partitions']):
+            total = (data[0] >> i) & 1
+            partial = (data[1] >> i) & 1
+            partial_d0 = (data[2] >> i) & 1
+            disarmed = (data[3] >> i) & 1
+
+            if total:
+                state = "ARMED_TOTAL"
+            elif partial:
+                state = "ARMED_PARTIAL"
+            elif partial_d0:
+                state = "ARMED_NIGHT"
+            elif disarmed:
+                state = "DISARMED"
+            else:
+                state = "UNKNOWN"
+
+            partitions.append({'number': i + 1, 'state': state})
+
+        siren = bool((data[4] >> 5) & 1) if len(data) > 4 else None
+
+        return {'partitions': partitions, 'siren': siren}
+
+    def read_access_codes(self):
+        """Read all access codes (PINs).
+
+        Returns:
+            list of dicts: {slot, pin, status, raw_bytes, role}
+            None if read failed
+        """
+        if not self.family:
+            return None
+
+        if self.family == 'kyo8':
+            return self._read_codes_kyo8()
+        else:
+            return self._read_codes_kyo32()
+
+    def _read_codes_kyo32(self):
+        base_addr = models.CODE_ADDR[self.family]
+        num_codes = self.model_info['codes']
+        total_bytes = num_codes * 3
+
+        all_data = bytearray()
+        offset = 0
+        while offset < total_bytes:
+            chunk_len = min(64, total_bytes - offset)
+            data = self.read_register(base_addr + offset, chunk_len, timeout=0.5)
+            if data is None:
+                return None
+            all_data.extend(data)
+            offset += len(data)
+
+        codes = []
+        for i in range(num_codes):
+            idx = i * 3
+            if idx + 2 >= len(all_data):
+                break
+
+            b0, b1, b2 = all_data[idx], all_data[idx+1], all_data[idx+2]
+
+            digits = []
+            for byte in [b0, b1, b2]:
+                hi = (byte >> 4) & 0xF
+                lo = byte & 0xF
+                if hi == 0xF:
+                    break
+                digits.append(str(hi))
+                if lo == 0xF:
+                    break
+                digits.append(str(lo))
+
+            pin = ''.join(digits) if digits else ''
+            raw = [b0, b1, b2]
+
+            factory_pin = f"{i+1:04d}"
+            if b2 == 0xFF and pin == factory_pin:
+                status = "factory"
+            elif (b0 == 0xFF and b1 == 0xFF and b2 == 0xFF) or \
+                 (b0 == 0x00 and b1 == 0x00 and b2 == 0x00):
+                status = "empty"
+                pin = ''
+            else:
+                status = "custom"
+
+            role = ''
+            if 20 <= i <= 24:
+                role = 'installer_master' if i == 24 else 'installer'
+            elif i == 0:
+                role = 'user1'
+
+            codes.append({
+                'slot': i + 1,
+                'pin': pin,
+                'status': status,
+                'raw_bytes': raw,
+                'role': role,
+            })
+
+        return codes
+
+    def _read_codes_kyo8(self):
+        base_addr = models.CODE_ADDR['kyo8']
+        data = self.read_register(base_addr, 0x2F, timeout=0.5)
+        if data is None:
+            return None
+        return [{'slot': 1, 'pin': '', 'status': 'raw', 'raw_bytes': list(data), 'role': ''}]
+
+    def read_names(self, name_type='zone'):
+        """Read name table.
+
+        Args:
+            name_type: 'zone', 'partition', or 'code'
+
+        Returns:
+            list of dicts: {number, name}
+            None if read failed
+        """
+        if not self.family:
+            return None
+
+        addr_map = {
+            'zone': (models.ZONE_NAME_ADDR, self.model_info['zones']),
+            'partition': (models.PART_NAME_ADDR, self.model_info['partitions']),
+            'code': (models.CODE_NAME_ADDR, self.model_info['codes']),
+        }
+        if name_type not in addr_map:
+            return None
+
+        addrs_dict, count = addr_map[name_type]
+        addrs = addrs_dict[self.family]
+
+        result = []
+        idx = 0
+        for addr in addrs:
+            if idx >= count:
+                break
+
+            data = self.read_register(addr, 0x40, timeout=0.5)
+            if data is None:
+                idx += 4
+                continue
+
+            for n in range(4):
+                if idx >= count:
+                    break
+                offset = n * 16
+                if offset + 16 > len(data):
+                    break
+
+                name_bytes = data[offset:offset+16]
+                name = ''
+                for b in name_bytes:
+                    if 0x20 <= b <= 0x7E:
+                        name += chr(b)
+                    elif b == 0x00:
+                        break
+                name = name.rstrip()
+
+                result.append({'number': idx + 1, 'name': name})
+                idx += 1
+
+        return result
+
+    def read_zone_config(self):
+        """Read zone configuration.
+
+        Returns:
+            list of dicts: {number, type, enrolled, areas, attr, balance, raw_bytes}
+            None if read failed
+        """
+        if not self.family:
+            return None
+
+        base = models.ZONE_CONFIG_ADDR[self.family]
+        num_zones = self.model_info['zones']
+        is_kyo8 = self.family == 'kyo8'
+
+        total_bytes = num_zones * 4
+        data = bytearray()
+        offset = 0
+        while offset < total_bytes:
+            chunk = min(64, total_bytes - offset)
+            d = self.read_register(base + offset, chunk, timeout=0.5)
+            if d is None:
+                return None
+            data.extend(d)
+            offset += len(d)
+
+        zones = []
+        for i in range(num_zones):
+            off = i * 4
+            if off + 4 > len(data):
+                break
+            b0, b1, b2, b3 = data[off], data[off+1], data[off+2], data[off+3]
+
+            type_idx = b0 & 0x07
+            zone_type = models.ZONE_TYPE_NAMES[type_idx] if type_idx < len(models.ZONE_TYPE_NAMES) else f"0x{b0:02X}"
+
+            areas = [a + 1 for a in range(8) if (b2 >> a) & 1]
+
+            if is_kyo8:
+                enrolled = bool(b1 & 0x20)
+                balance = "BAL" if (b0 & 0x08) else "NC"
+                attr = b1
+            else:
+                enrolled = bool(b1)
+                balance = ''
+                attr = b3
+
+            zones.append({
+                'number': i + 1,
+                'type': zone_type,
+                'enrolled': enrolled,
+                'areas': areas,
+                'attr': attr,
+                'balance': balance,
+                'raw_bytes': [b0, b1, b2, b3],
+            })
+
+        return zones
+
+    def read_timers(self):
+        """Read partition timers.
+
+        Returns:
+            dict with keys:
+                partitions: list of dicts {number, entry_delay, exit_delay, siren}
+                siren_global: int or None (global siren, KYO8 only)
+            None if read failed
+        """
+        if not self.family:
+            return None
+
+        is_kyo8 = self.family == 'kyo8'
+
+        if is_kyo8:
+            data = self.read_register(0x00DC, 32, timeout=0.5)
+            if data is None:
+                return None
+            num_parts = self.model_info['partitions']
+            siren_offset = 0x00FA - 0x00DC
+            siren_global = data[siren_offset] if siren_offset < len(data) else 0
+            parts = []
+            for i in range(num_parts):
+                parts.append({
+                    'number': i + 1,
+                    'exit_delay': data[i],
+                    'entry_delay': data[4 + i],
+                    'siren': 0,
+                })
+            return {'partitions': parts, 'siren_global': siren_global}
+        else:
+            data = self.read_register(0x016F, 27, timeout=0.5)
+            if data is None:
+                return None
+            parts = []
+            for i in range(8):
+                parts.append({
+                    'number': i + 1,
+                    'entry_delay': data[i * 2],
+                    'exit_delay': data[i * 2 + 1],
+                    'siren': data[16 + i],
+                })
+            return {'partitions': parts, 'siren_global': None}
+
+    def read_zone_esn(self):
+        """Read zone ESN (wireless serial numbers) from EEPROM.
+
+        Returns:
+            list of dicts: {number, esn} (esn is hex string or None)
+            None if not supported or read failed completely
+        """
+        if not self.family:
+            return None
+
+        if self.family == 'kyo8':
+            return None
+
+        num_zones = self.model_info['zones']
+        result = []
+
+        for i in range(num_zones):
+            addr = proto.ZONE_ESN_BASE + (i * proto.ZONE_ESN_BYTES_PER_ZONE)
+            data = self.read_register(addr, 3, timeout=2.0)
+            if data is None:
+                if i == 0:
+                    return None
+                result.append({'number': i + 1, 'esn': None})
+                continue
+
+            if len(data) < 3:
+                result.append({'number': i + 1, 'esn': None})
+                continue
+
+            if data[0] == 0 and data[1] == 0 and data[2] == 0:
+                result.append({'number': i + 1, 'esn': None})
+            else:
+                esn = f"{data[0]:02X}{data[1]:02X}{data[2]:02X}"
+                result.append({'number': i + 1, 'esn': esn})
+
+        return result
+
+    def read_event_log(self, max_events=256):
+        """Read event log (ring buffer).
+
+        Returns:
+            list of dicts: {date, time, event, code, entity}
+            sorted by timestamp, limited to max_events most recent
+            None if read failed
+        """
+        if self.family == 'kyo8':
+            data = self.read_register(0x2BA0, 64, timeout=0.5)
+            if data is None:
+                return None
+            return [{'raw': list(data), 'note': 'KYO8 event log — raw format'}]
+
+        base = models.EVENT_LOG_ADDR[self.family]
+        total_bytes = models.EVENT_LOG_SLOTS * models.EVENT_LOG_RECORD_SIZE
+        all_data = bytearray()
+
+        for chunk_start in range(0, total_bytes, 64):
+            addr = base + chunk_start
+            chunk_len = min(64, total_bytes - chunk_start)
+            data = self.read_register(addr, chunk_len, timeout=0.5)
+            if data is None:
+                return None
+            all_data.extend(data)
+            time.sleep(0.05)
+
+        events = []
+        for slot in range(models.EVENT_LOG_SLOTS):
+            off = slot * models.EVENT_LOG_RECORD_SIZE
+            if off + 6 >= len(all_data):
+                break
+            code_hi = all_data[off]
+            code_lo = all_data[off + 1]
+            day = all_data[off + 2]
+            month = all_data[off + 3]
+            year = all_data[off + 4]
+            hour = all_data[off + 5]
+            minute = all_data[off + 6]
+
+            if code_hi == 0x00 and code_lo == 0x00 and day == 0x00 and month == 0x00:
+                continue
+
+            event_code = (code_hi << 8) | code_lo
+            event_name = f"Unknown 0x{event_code:04X}"
+            entity = 0
+            evt_table = models.EVENT_TYPES_KYO8 if self.family in ('kyo8', 'kyo8w') else models.EVENT_TYPES_KYO32
+            for (lo, hi), (name, has_entity) in evt_table.items():
+                if lo <= event_code <= hi:
+                    if has_entity:
+                        entity = event_code - lo + 1
+                        event_name = f"{name} #{entity}"
+                    else:
+                        event_name = name
+                    break
+
+            events.append({
+                'date': f"{day:02d}/{month:02d}/{2000 + year:4d}",
+                'time': f"{hour:02d}:{minute:02d}",
+                'event': event_name,
+                'code': event_code,
+                'entity': entity,
+                'year': 2000 + year, 'month': month, 'day': day,
+                'hour': hour, 'minute': minute,
+            })
+
+        events.sort(key=lambda e: (e['year'], e['month'], e['day'], e['hour'], e['minute']))
+        if max_events and len(events) > max_events:
+            events = events[-max_events:]
+
+        return events
+
+    def memory_scan(self, start=0x0000, end=0x03FF, mask_codes=True):
+        """Scan memory region.
+
+        Returns:
+            list of dicts: {address, data: bytes}
+            None if scan produced no data
+        """
+        secret_ranges = []
+        if mask_codes and self.family:
+            secret_ranges = models.SECRET_RANGES.get(self.family, [])
+
+        blocks = []
+        addr = start
+        while addr <= end:
+            chunk_size = min(64, end - addr + 1)
+            data = self.read_register(addr, chunk_size, timeout=0.5)
+
+            if data is not None:
+                if secret_ranges:
+                    masked = bytearray(data)
+                    for i in range(len(masked)):
+                        byte_addr = addr + i
+                        if any(s <= byte_addr <= e for s, e in secret_ranges):
+                            masked[i] = 0x00
+                    blocks.append({'address': addr, 'data': bytes(masked), 'masked': True})
+                else:
+                    blocks.append({'address': addr, 'data': bytes(data), 'masked': False})
+            addr += chunk_size if data is None else len(data)
+            time.sleep(0.05)
+
+        return blocks if blocks else None
+
+    # ---- WRITE COMMANDS ----
+
+    def arm_partitions(self, total_mask=0, partial_mask=0, partial_d0_mask=0):
+        """Arm/disarm partitions. All masks = 0 means disarm all."""
+        cmd = proto.build_arm_cmd(total_mask, partial_mask, partial_d0_mask)
+        return self._send_recv(cmd, timeout=1.0) is not None
+
+    def reset_alarms(self):
+        """Reset alarm memory."""
+        return self._send_recv(proto.CMD_RESET_ALARMS, timeout=1.0) is not None
+
+    def activate_output(self, output_num):
+        """Activate output N (1-8)."""
+        cmd = proto.build_output_cmd(output_num, activate=True)
+        return self._send_recv(cmd, timeout=1.0) is not None
+
+    def deactivate_output(self, output_num):
+        """Deactivate output N (1-8)."""
+        cmd = proto.build_output_cmd(output_num, activate=False)
+        return self._send_recv(cmd, timeout=1.0) is not None
+
+    def pulse_output(self, output_num, duration_ms):
+        """Activate output for duration_ms, then deactivate."""
+        if output_num < 1 or output_num > 8:
+            return False
+        if duration_ms < 50 or duration_ms > 30000:
+            return False
+        if not self.activate_output(output_num):
+            return False
+        time.sleep(duration_ms / 1000.0)
+        return self.deactivate_output(output_num)
+
+    def update_datetime(self, day, month, year, hour, minute, second):
+        """Update panel date/time. Year is offset from 2000."""
+        cmd = proto.build_datetime_cmd(day, month, year, hour, minute, second)
+        return self._send_recv(cmd, timeout=1.0) is not None
+
+    def exclude_zone(self, zone_num):
+        """Bypass a zone (1-32)."""
+        cmd = proto.build_zone_bypass_cmd(zone_num, bypass=True)
+        return self._send_recv(cmd, timeout=1.0) is not None
+
+    def include_zone(self, zone_num):
+        """Re-enable a bypassed zone (1-32)."""
+        cmd = proto.build_zone_bypass_cmd(zone_num, bypass=False)
+        return self._send_recv(cmd, timeout=1.0) is not None
+
+    def sync_time(self):
+        """Sync panel time to current system time."""
+        from datetime import datetime
+        now = datetime.now()
+        return self.update_datetime(
+            now.day, now.month, now.year - 2000,
+            now.hour, now.minute, now.second
+        )
+
+    def firmware_upgrader(self, progress_cb=None):
+        """Create a FirmwareUpgrader using this panel's serial connection.
+
+        The upgrader takes over the serial port: it changes baud rate
+        and closes/reopens the connection during the upgrade sequence.
+        Do not use KyoPanel methods until the upgrade is finished.
+
+        After upgrade, call panel.connect() to re-establish the
+        normal 9600/8E1 connection.
+
+        Args:
+            progress_cb: Optional callback(step_name, current, total)
+
+        Returns:
+            FirmwareUpgrader instance
+        """
+        from .firmware import FirmwareUpgrader
+        if self.ser is None or not self.ser.is_open:
+            raise RuntimeError("Panel not connected — call connect() first")
+        return FirmwareUpgrader(self.ser, progress_cb=progress_cb)

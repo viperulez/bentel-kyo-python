@@ -1,0 +1,250 @@
+# bentel-kyo
+
+Python library and CLI tools for Bentel KYO alarm panels over RS-232 serial.
+
+Supports reading panel status, zones, events, access codes, firmware version,
+and performing full firmware upgrades — all from the command line or your own
+Python scripts.
+
+## Supported panels
+
+| Model   | Zones | Partitions | Codes | Family |
+|---------|------:|:----------:|------:|--------|
+| KYO4    |     8 |     4      |     8 | kyo8   |
+| KYO8    |     8 |     4      |     8 | kyo8   |
+| KYO8G   |     8 |     4      |     8 | kyo8   |
+| KYO8W   |     8 |     8      |    24 | kyo8w  |
+| KYO32   |    32 |     8      |    24 | kyo32  |
+| KYO32G  |    32 |     8      |    24 | kyo32g |
+
+## Hardware connection
+
+Connect to the panel's RS-232 port using a **null-modem USB-to-RS232** cable
+(TX/RX crossed, pin 5 GND).
+
+Serial parameters: **9600 baud, 8 data bits, Even parity, 1 stop bit** (8E1).
+
+## Installation
+
+```bash
+pip install .
+```
+
+Or for development:
+
+```bash
+pip install -e .
+```
+
+Requires Python 3.9+ and [pyserial](https://pypi.org/project/pyserial/).
+
+## CLI tools
+
+### kyo-serial
+
+Read and control the panel from the command line.
+
+```bash
+# Auto-detect panel and show firmware version
+kyo-serial /dev/ttyUSB0 --info
+
+# Real-time zone and partition status
+kyo-serial /dev/ttyUSB0 --status
+
+# Read access codes (PINs are masked by default)
+kyo-serial /dev/ttyUSB0 --codes
+kyo-serial /dev/ttyUSB0 --codes --no-mask    # show PINs in clear
+
+# Zone names, configuration, timers
+kyo-serial /dev/ttyUSB0 --names
+kyo-serial /dev/ttyUSB0 --zones
+kyo-serial /dev/ttyUSB0 --timers
+
+# Wireless zone serial numbers
+kyo-serial /dev/ttyUSB0 --esn
+
+# Event log (last N events)
+kyo-serial /dev/ttyUSB0 --events 50
+
+# Memory scan (advanced)
+kyo-serial /dev/ttyUSB0 --scan
+
+# Everything at once
+kyo-serial /dev/ttyUSB0 --all
+
+# Arm partitions 1+2 (total), disarm partition 3
+kyo-serial /dev/ttyUSB0 --arm 1,2
+
+# Reset alarm memory
+kyo-serial /dev/ttyUSB0 --reset-alarms
+
+# Sync panel clock to system time
+kyo-serial /dev/ttyUSB0 --sync-time
+
+# Bypass/restore zone 5
+kyo-serial /dev/ttyUSB0 --exclude 5
+kyo-serial /dev/ttyUSB0 --include 5
+
+# Activate/deactivate output 3
+kyo-serial /dev/ttyUSB0 --output-on 3
+kyo-serial /dev/ttyUSB0 --output-off 3
+```
+
+### kyo-firmware-upgrade
+
+Flash firmware from a `.bin` file or extract it from the original Bentel
+RFH updater executable.
+
+```bash
+# Upgrade from a firmware binary
+kyo-firmware-upgrade --port /dev/ttyUSB0 --firmware firmware/kyo32_firmware_v2.13.bin
+
+# Extract firmware from the official RFH updater and flash
+kyo-firmware-upgrade --port /dev/ttyUSB0 --rfh RFH_Kyo32_213_Ita.exe --model kyo32
+
+# Extract firmware without flashing (save to file)
+kyo-firmware-upgrade --rfh RFH_Kyo32_213_Ita.exe --model kyo32 --extract-only -o kyo32_fw.bin
+
+# Validate a firmware binary
+kyo-firmware-upgrade --firmware firmware/kyo32_firmware_v2.13.bin --validate
+
+# Skip confirmation prompt
+kyo-firmware-upgrade --port /dev/ttyUSB0 --firmware firmware/kyo32_firmware_v2.13.bin --yes
+```
+
+## Library usage
+
+### Reading panel status
+
+```python
+from bentel_kyo import KyoPanel
+
+with KyoPanel('/dev/ttyUSB0') as panel:
+    info = panel.detect_model()
+    print(f"Model: {info['model']}, FW: {info['version']}")
+
+    status = panel.read_sensor_status()
+    for z in status['zones']:
+        if z['alarm']:
+            print(f"ALARM: zone {z['number']} ({z['name']})")
+
+    codes = panel.read_access_codes()
+    for c in codes:
+        print(f"Slot {c['slot']}: {c['pin']} ({c['status']})")
+```
+
+### Firmware upgrade
+
+```python
+from bentel_kyo import FirmwareUpgrader, extract_upgrade_payloads
+
+with open('firmware/kyo32_firmware_v2.13.bin', 'rb') as f:
+    firmware = f.read()
+
+payloads = extract_upgrade_payloads(firmware)
+
+def on_progress(step, current, total):
+    print(f"  {step}: {current}/{total}")
+
+upgrader = FirmwareUpgrader.from_port('/dev/ttyUSB0', progress_cb=on_progress)
+success = upgrader.upgrade(firmware, **payloads)
+print("OK" if success else "FAILED")
+```
+
+### Extracting firmware from the official updater
+
+```python
+from bentel_kyo import extract_firmware_from_rfh, RFH_PAYLOADS
+
+with open('RFH_Kyo32_213_Ita.exe', 'rb') as f:
+    rfh_data = f.read()
+
+offset, size = RFH_PAYLOADS['kyo32']
+firmware = extract_firmware_from_rfh(rfh_data, offset, size)
+
+with open('kyo32_firmware_v2.13.bin', 'wb') as f:
+    f.write(firmware)
+```
+
+## Included firmware
+
+The `firmware/` directory contains firmware binaries extracted from the official
+Bentel RFH updater tools:
+
+| File | Model | Version | Size |
+|------|-------|---------|------|
+| `kyo32_firmware_v2.13.bin` | KYO32/KYO32G/KYO8W | 2.13 | 56 KB |
+| `kyo8_firmware_v2.11.bin` | KYO8/KYO8G/KYO4 | 2.11 | 56 KB |
+
+These are raw HCS08 flash images (Freescale MC9S08GB60, address range
+0x2000–0xFFFF).
+
+## KyoPanel API reference
+
+| Method | Description |
+|--------|-------------|
+| `connect()` | Open serial connection |
+| `close()` | Close serial connection |
+| `detect_model()` | Auto-detect panel model and firmware version |
+| `read_sensor_status()` | Real-time zone and partition status |
+| `read_partition_status()` | Partition arming status |
+| `read_access_codes()` | Read all access codes (PINs) |
+| `read_event_log(max_events)` | Read event log ring buffer |
+| `read_names(name_type)` | Read zone/partition/output names |
+| `read_zone_config()` | Read zone configuration |
+| `read_zone_esn()` | Read wireless zone serial numbers |
+| `read_timers()` | Read partition entry/exit timers |
+| `memory_scan(start, end)` | Low-level memory scan |
+| `arm_partitions(total, partial, partial_d0)` | Arm/disarm partitions |
+| `reset_alarms()` | Reset alarm memory |
+| `sync_time()` | Sync panel clock to system time |
+| `update_datetime(d, m, y, h, m, s)` | Set panel date/time |
+| `exclude_zone(n)` / `include_zone(n)` | Bypass/restore a zone |
+| `activate_output(n)` / `deactivate_output(n)` | Control outputs |
+| `pulse_output(n, ms)` | Pulse an output for N milliseconds |
+| `firmware_upgrader(progress_cb)` | Create a FirmwareUpgrader from this connection |
+
+## Serial protocol
+
+The KYO panels use a simple framed protocol over RS-232:
+
+**Read frame** (host → panel):
+```
+F0 ADDR_LO ADDR_HI (LEN-1)_LO (LEN-1)_HI HDR_CHK
+```
+
+**Write frame** (host → panel):
+```
+0F ADDR_LO ADDR_HI (LEN-1)_LO (LEN-1)_HI HDR_CHK DATA... PAYLOAD_CHK
+```
+
+Where `HDR_CHK` is the additive checksum of the first 5 header bytes, and
+`PAYLOAD_CHK` is the additive checksum of the data bytes. Maximum payload
+per frame: 64 bytes (larger writes are chunked automatically).
+
+**Firmware transfer** uses raw 128-byte blocks at 38400 baud with single-byte
+checksum echo — see `firmware.py` for the complete 15-step upgrade sequence.
+
+## Warning
+
+**Firmware upgrade is a potentially dangerous operation.** A failed or
+interrupted upgrade can brick your panel. Make sure you have:
+
+- A stable power supply (panel + serial adapter)
+- The correct firmware file for your panel model
+- A reliable serial connection (quality null-modem cable, no USB hubs)
+
+The authors accept no responsibility for bricked panels. Use at your own risk.
+
+## Acknowledgments
+
+This project builds on the work of the Bentel/KYO community:
+
+- **[espkyogate](https://github.com/lorenzo-deluca/espkyogate)** by Lorenzo De Luca — pioneered the reverse engineering of the KYO serial protocol and built an ESP8266 bridge for Home Assistant integration. The protocol documentation in that project was the starting point for this library.
+- **[esp-kyo-alarm-generic](https://github.com/lcavalli/esp-kyo-alarm-generic)** by Lorenzo Cavalli — ESPHome component for KYO panels, providing a clean reference implementation of the serial protocol.
+- **[Home Assistant Community](https://community.home-assistant.io/t/bentel-kyo32-alarm-system-integration/317266)** — the forum thread where users shared findings about the KYO protocol and helped each other with integration.
+- **[Freescale/NXP HCS08 Reference Manual](https://www.nxp.com/docs/en/reference-manual/HCS08RMV1.pdf)** — documentation for the MC9S08GB60 microcontroller used in KYO panels.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
