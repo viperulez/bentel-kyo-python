@@ -93,7 +93,7 @@ def _print_codes(codes, show_pins=False):
 
     for c in codes:
         pin = _mask_pin(c['pin'], show_pins)
-        raw = ' '.join(f"{b:02X}" for b in c['raw_bytes'][:3])
+        raw = ' '.join(f"{b:02X}" for b in c['raw_bytes'][:3]) if show_pins else '** ** **'
 
         role = ""
         if c['role'] == 'installer_master':

@@ -92,8 +92,10 @@ class KyoPanel:
 
         if len(response) > 1:
             expected = sum(response[:-1]) & 0xFF
-            if expected != response[-1] and self.verbose:
-                print(f"  WARN: checksum mismatch (expected {expected:02X}, got {response[-1]:02X})")
+            if expected != response[-1]:
+                if self.verbose:
+                    print(f"  WARN: checksum mismatch (expected {expected:02X}, got {response[-1]:02X})")
+                return None
 
         return bytes(response)
 

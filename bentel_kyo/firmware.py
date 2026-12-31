@@ -596,7 +596,8 @@ class FirmwareUpgrader:
         # Disassembly at 0x472842: SleepEx(2000), then mov byte [buf], 0xFF
         log.info("Step 13: Factory parameters trigger...")
         time.sleep(2.0)
-        self.write_data(ADDR_FACTORY_TRIGGER, b'\xFF')
+        if not self.write_data(ADDR_FACTORY_TRIGGER, b'\xFF'):
+            log.warning("Factory trigger write returned no echo (may be normal during reset)")
 
         log.info("Step 14: Exiting programming mode...")
         self._progress("exit_prog", 0, 1)
