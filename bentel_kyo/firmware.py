@@ -41,9 +41,10 @@ FLASH_BASE = 0x2000    # HCS08 flash starts at 0x2000
 
 # Timing constants cross-verified from Kyo_Unit.exe (Bentel official tool)
 INTER_CHUNK_DELAY_S = 0.05   # 50ms between write chunks (SleepEx(0x32))
-POST_WRITE_DELAY_S = 0.1     # 100ms after a completed chunked write
+POST_WRITE_DELAY_S = 0.1     # 100ms after each successful write (FUN_00547be4: SleepEx(100))
 POST_RECONNECT_DELAY_S = 0.25  # 250ms after successful reconnect (SleepEx(0xFA))
 WRITE_RETRIES = 3             # Kyo_Unit retries up to PTR_DAT_00604984 times
+RETRY_DELAY_S = 2.0           # between retries; Kyo_Unit uses PTR_DAT_006044b0 (configurable)
 
 RESET_WAIT_S = 4.0
 RESET_POLL_INTERVAL_S = 0.5
@@ -270,6 +271,7 @@ class FirmwareUpgrader:
 
         Sends a single write frame (max 64 bytes) and waits for 6-byte echo.
         Retries up to `retries` times on failure (from Kyo_Unit.exe RE).
+        On success, waits POST_WRITE_DELAY_S (FUN_00547be4: SleepEx(100) serial).
         Returns True on success.
         """
         if len(data) > 64:
@@ -282,12 +284,13 @@ class FirmwareUpgrader:
 
             if self._wait_for_bytes(6, timeout=self._timeout_s):
                 self._recv(6)
+                time.sleep(POST_WRITE_DELAY_S)
                 return True
 
             if attempt < retries:
                 log.warning("Write timeout at addr 0x%04X (attempt %d/%d, retrying)",
                             address, attempt, retries)
-                time.sleep(2.0)
+                time.sleep(RETRY_DELAY_S)
             else:
                 log.warning("Write failed at addr 0x%04X after %d attempts",
                             address, retries)
@@ -323,7 +326,6 @@ class FirmwareUpgrader:
                 return False
             self._progress("write_chunked", total, total)
 
-        time.sleep(POST_WRITE_DELAY_S)
         return True
 
     def read_data(self, address, count, retries=WRITE_RETRIES):
@@ -343,7 +345,7 @@ class FirmwareUpgrader:
                 if attempt < retries:
                     log.warning("Read timeout at addr 0x%04X (attempt %d/%d, retrying)",
                                 address, attempt, retries)
-                    time.sleep(2.0)
+                    time.sleep(RETRY_DELAY_S)
                     continue
                 log.warning("Read failed at addr 0x%04X after %d attempts",
                             address, retries)
@@ -354,7 +356,7 @@ class FirmwareUpgrader:
                 if attempt < retries:
                     log.warning("Read short response at addr 0x%04X (attempt %d/%d)",
                                 address, attempt, retries)
-                    time.sleep(2.0)
+                    time.sleep(RETRY_DELAY_S)
                     continue
                 return None
 
@@ -364,7 +366,7 @@ class FirmwareUpgrader:
                 if attempt < retries:
                     log.warning("Read checksum mismatch at addr 0x%04X (attempt %d/%d)",
                                 address, attempt, retries)
-                    time.sleep(2.0)
+                    time.sleep(RETRY_DELAY_S)
                     continue
                 log.warning("Read checksum mismatch at addr 0x%04X after %d attempts",
                             address, retries)
