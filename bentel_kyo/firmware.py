@@ -5,7 +5,7 @@ Reverse-engineered from RFH_Kyo32_213_Ita.exe (Delphi PE32).
 Uses the same serial frame format as the programming protocol,
 with additional raw 128-byte block transfer for the main firmware.
 
-Target MCU: Freescale HCS08 MC9S08GB60 (8-bit, big-endian)
+Target MCU: Freescale HCS08 MC9S08 family (8-bit, big-endian)
 Flash: 0x2000-0xFFFF (56KB)
 """
 
