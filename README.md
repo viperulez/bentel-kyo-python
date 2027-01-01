@@ -176,8 +176,8 @@ Bentel RFH updater tools:
 | `kyo32_firmware_v2.13.bin` | KYO32/KYO32G/KYO8W | 2.13 | 56 KB |
 | `kyo8_firmware_v2.11.bin` | KYO8/KYO8G/KYO4 | 2.11 | 56 KB |
 
-These are raw HCS08 flash images (Freescale MC9S08 family, address range
-0x2000–0xFFFF).
+These are raw flash images mapped at address range 0x2000–0xFFFF (the MCU
+runs from external NOR flash; the bootloader occupies 0x0000–0x1FFF).
 
 ## KyoPanel API reference
 
@@ -243,7 +243,7 @@ This project builds on the work of the Bentel/KYO community:
 - **[espkyogate](https://github.com/lorenzo-deluca/espkyogate)** by Lorenzo De Luca — pioneered the reverse engineering of the KYO serial protocol and built an ESP8266 bridge for Home Assistant integration. The protocol documentation in that project was the starting point for this library.
 - **[esp-kyo-alarm-generic](https://github.com/lcavalli/esp-kyo-alarm-generic)** by Lorenzo Cavalli — ESPHome component for KYO panels, providing a clean reference implementation of the serial protocol.
 - **[Home Assistant Community](https://community.home-assistant.io/t/bentel-kyo32-alarm-system-integration/317266)** — the forum thread where users shared findings about the KYO protocol and helped each other with integration.
-- **[Freescale/NXP HCS08 Reference Manual](https://www.nxp.com/docs/en/reference-manual/HCS08RMV1.pdf)** — documentation for the MC9S08 microcontroller family used in KYO panels.
+- **[Renesas H8S/2378 Group Hardware Manual](https://www.renesas.com/en/document/mah/h8s2378-group-hardware-manual-rev700)** — documentation for the H8S/2373 microcontroller used in KYO32/KYO8W panels.
 
 ## License
 

@@ -5,8 +5,8 @@ Reverse-engineered from RFH_Kyo32_213_Ita.exe (Delphi PE32).
 Uses the same serial frame format as the programming protocol,
 with additional raw 128-byte block transfer for the main firmware.
 
-Target MCU: Freescale HCS08 MC9S08 family (8-bit, big-endian)
-Flash: 0x2000-0xFFFF (56KB)
+Target MCU: Renesas H8S/2373 (16-bit, big-endian)
+Flash: external NOR 0x2000-0xFFFF (56KB application area)
 """
 
 import time
@@ -20,7 +20,7 @@ log = logging.getLogger(__name__)
 
 FIRMWARE_FLASH_SIZE = 0xE000  # 56KB (0x2000-0xFFFF)
 
-# HCS08 memory addresses used by the upgrade protocol
+# Memory addresses used by the upgrade protocol
 ADDR_ENTER_PROG = 0xF00A
 ADDR_SYSTEM_FILES = 0xF780
 ADDR_CONSTANTS = 0x6140
@@ -36,8 +36,8 @@ ADDR_PROG_FLAG_B = 0xF00B
 CHUNK_SIZE = 64        # data_helper sends in 64-byte chunks
 RAW_BLOCK_SIZE = 128   # firmware flash uses 128-byte raw blocks
 RAW_FRAME_SIZE = 130   # 128 data + 0x00 + end_flag
-FLASH_PAD_BYTE = 0xFF  # HCS08 flash erased state
-FLASH_BASE = 0x2000    # HCS08 flash starts at 0x2000
+FLASH_PAD_BYTE = 0xFF  # NOR flash erased state
+FLASH_BASE = 0x2000    # Application flash starts at 0x2000
 
 # Timing constants cross-verified from Kyo_Unit.exe (Bentel official tool)
 INTER_CHUNK_DELAY_S = 0.05   # 50ms between write chunks (SleepEx(0x32))
@@ -94,7 +94,7 @@ def extract_firmware_from_rfh(rfh_path, model='kyo32'):
 def extract_upgrade_payloads(firmware_data):
     """Extract all sub-payloads needed for upgrade from a firmware image.
 
-    The firmware image maps directly to HCS08 flash (0x2000-0xFFFF).
+    The firmware image maps directly to flash (0x2000-0xFFFF).
     Each sub-payload is a slice at the corresponding flash address.
 
     Args:

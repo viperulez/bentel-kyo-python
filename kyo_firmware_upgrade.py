@@ -75,7 +75,7 @@ def validate_firmware(data, model=None):
     else:
         print("  WARNING: No version string found in firmware")
 
-    # Check for HCS08 reset vector at end (last 2 bytes)
+    # Check for reset vector at end (last 2 bytes)
     if size >= 2:
         reset_vec = (data[-2] << 8) | data[-1]
         if reset_vec == 0x0000 or reset_vec == 0xFFFF:
