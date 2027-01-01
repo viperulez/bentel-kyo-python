@@ -66,6 +66,12 @@ kyo-serial /dev/ttyUSB0 --esn
 # Event log (last N events)
 kyo-serial /dev/ttyUSB0 --events 50
 
+# Firmware-level sub-registers
+kyo-serial /dev/ttyUSB0 --partition-flags  # Real-time partition flags (F003)
+kyo-serial /dev/ttyUSB0 --bnet            # BNet device status (F007)
+kyo-serial /dev/ttyUSB0 --output-status   # Output activity (F008)
+kyo-serial /dev/ttyUSB0 --fw-config       # Firmware config block (F009)
+
 # Memory scan (advanced)
 kyo-serial /dev/ttyUSB0 --scan
 
@@ -194,6 +200,10 @@ runs from external NOR flash; the bootloader occupies 0x0000–0x1FFF).
 | `read_zone_config()` | Read zone configuration |
 | `read_zone_esn()` | Read wireless zone serial numbers |
 | `read_timers()` | Read partition entry/exit timers |
+| `read_partition_flags()` | Real-time partition flags (F003, 6 bytes from RAM) |
+| `read_bnet_status()` | BNet bus device activity (F007, 1 byte) |
+| `read_output_activity()` | Output/activity status (F008, 1 byte) |
+| `read_fw_config()` | Firmware configuration block (F009, 12 bytes) |
 | `memory_scan(start, end)` | Low-level memory scan |
 | `arm_partitions(total, partial, partial_d0)` | Arm/disarm partitions |
 | `reset_alarms()` | Reset alarm memory |
@@ -202,10 +212,6 @@ runs from external NOR flash; the bootloader occupies 0x0000–0x1FFF).
 | `exclude_zone(n)` / `include_zone(n)` | Bypass/restore a zone |
 | `activate_output(n)` / `deactivate_output(n)` | Control outputs |
 | `pulse_output(n, ms)` | Pulse an output for N milliseconds |
-| `read_datetime()` | Read current panel date/time (F007) |
-| `read_zone_tamper()` | Read zone tamper/fault status (F001) |
-| `read_system_flags()` | Read system flags / arm status (F003) |
-| `read_output_status()` | Read output activation status (F008) |
 | `session_reset()` | Reset monitoring session (sub-cmd 0x0D) |
 | `firmware_upgrader(progress_cb)` | Create a FirmwareUpgrader from this connection |
 
@@ -213,8 +219,8 @@ runs from external NOR flash; the bootloader occupies 0x0000–0x1FFF).
 
 The KYO panels use a simple framed protocol over RS-232.
 See [docs/PROTOCOL.md](docs/PROTOCOL.md) for the complete protocol reference
-including all 10 read sub-registers, 17 write sub-commands, 28 undocumented
-event codes, and EEPROM layout.
+including read sub-registers, 17 write sub-commands, 3400+ event codes
+(full event table from KYO320 installation manual), and EEPROM layout.
 
 **Read frame** (host → panel):
 ```
@@ -228,20 +234,19 @@ F0 ADDR_LO ADDR_HI (LEN-1) 00 HDR_CHK
 
 Where `HDR_CHK = sum(bytes[0:5]) & 0xFF` and `PAYLOAD_CHK = sum(data) & 0xFF`.
 
-### Read sub-registers (F000–F009)
+### Read sub-registers
 
-| Register | Content |
-|----------|---------|
-| F000 | Firmware version |
-| F001 | Zone tamper/fault status |
-| F002 | Real-time sensor status |
-| F003 | System flags / arm status |
-| F004 | Raw sensor input state |
-| F005 | Event log entries |
-| F006 | User/access codes |
-| F007 | Date/time |
-| F008 | Output status |
-| F009 | Extended status / HW diagnostic |
+| Address | Bytes | Content |
+|---------|-------|---------|
+| 0x0000 | 12 | Firmware version string |
+| 0xF003 | 6 | Partition arm / system status |
+| 0xF004 | 11 | Real-time zone sensor + I/O status |
+| 0xF007 | 1 | BNet device activity counter |
+| 0xF008 | 1 | Output / activity status byte |
+| 0xF009 | 12 | Firmware configuration block |
+
+F001, F002, F005, F006 are write-only sub-registers (no READ handler).
+Addresses ≥ 0xC000 read directly from EEPROM.
 
 **Firmware transfer** uses raw 128-byte blocks at 38400 baud with single-byte
 checksum echo — see `firmware.py` for the complete 15-step upgrade sequence.

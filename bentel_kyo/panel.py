@@ -636,6 +636,108 @@ class KyoPanel:
 
         return events
 
+    def read_partition_flags(self):
+        """Read real-time partition arm/system status flags (sub-register F003).
+
+        Reads 6 bytes from on-chip RAM at FF09-FF0E. These are runtime flags
+        reflecting the current arm/disarm state, different from the EEPROM
+        partition status at 0x14EC/0x1502 read by read_partition_status().
+
+        Returns:
+            dict with keys:
+                raw: list of 6 ints (byte values)
+                hex: hex string representation
+            None if read failed
+        """
+        resp = self._send_recv(proto.CMD_GET_PARTITION_STATUS, timeout=0.5)
+        if resp is None or len(resp) < 2:
+            return None
+        data = resp[:-1]
+        return {
+            'raw': list(data),
+            'hex': data.hex(' '),
+        }
+
+    def read_bnet_status(self):
+        """Read BNet bus device activity status (sub-register F007).
+
+        Returns 1 byte from the BNet device table at EA1A+n*20, where
+        the device index comes from the panel's internal state (@0x2D).
+        Returns 0x00 or 0xFF if no BNet device is active (PBDDR bit 1 clear).
+
+        Returns:
+            dict with keys:
+                activity: int (0-255, activity counter)
+                active: bool (True if device is active, i.e. not 0x00/0xFF)
+            None if read failed
+        """
+        resp = self._send_recv(proto.CMD_GET_BNET_STATUS, timeout=0.5)
+        if resp is None or len(resp) < 2:
+            return None
+        data = resp[:-1]
+        value = data[0]
+        return {
+            'activity': value,
+            'active': value not in (0x00, 0xFF),
+        }
+
+    def read_output_activity(self):
+        """Read output/activity status byte (sub-register F008).
+
+        Returns 1 byte from RAM at FF25. When PFDDR bit 3 is set, the
+        value is computed from output state subroutines; otherwise
+        returns the default 0x03.
+
+        Returns:
+            dict with keys:
+                status: int (0-255)
+                hex: hex string
+            None if read failed
+        """
+        resp = self._send_recv(proto.CMD_GET_OUTPUT_ACTIVITY, timeout=0.5)
+        if resp is None or len(resp) < 2:
+            return None
+        data = resp[:-1]
+        return {
+            'status': data[0],
+            'hex': f"0x{data[0]:02X}",
+        }
+
+    def read_fw_config(self):
+        """Read firmware configuration block (sub-register F009).
+
+        Returns 12 bytes from flash at FD10-FD1B. This block is adjacent
+        to the firmware version strings at FD2C and contains firmware
+        configuration parameters.
+
+        Returns:
+            dict with keys:
+                raw: list of 12 ints (byte values)
+                hex: hex string representation
+            None if read failed
+        """
+        resp = self._send_recv(proto.CMD_GET_FW_CONFIG, timeout=0.5)
+        if resp is None or len(resp) < 2:
+            return None
+        data = resp[:-1]
+        return {
+            'raw': list(data),
+            'hex': data.hex(' '),
+        }
+
+    def session_reset(self):
+        """Reset the serial monitoring session (sub-command 0x0D).
+
+        Resets the panel's current session state. Equivalent to
+        disconnecting and reconnecting the serial cable. Safe to call
+        at any time.
+
+        Returns:
+            True if the panel responded, False otherwise
+        """
+        cmd = proto.build_session_reset_cmd()
+        return self._send_recv(cmd, timeout=1.0) is not None
+
     def memory_scan(self, start=0x0000, end=0x03FF, mask_codes=True):
         """Scan memory region.
 

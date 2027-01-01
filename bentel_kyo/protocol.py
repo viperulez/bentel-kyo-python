@@ -23,21 +23,19 @@ CMD_READ = 0xF0
 CMD_WRITE = 0x0F
 
 # --- Read sub-registers (F0 xx yy len 00 chk) ---
-# The firmware's sensor_status_handler dispatches on the high byte of the
-# address field. F000-F009 are the 10 known sub-registers.
-# Community libraries only had F000 (version) and F002 (sensor status).
-# Sub-registers F001, F003-F009 found in firmware at 0x4D12.
+# The firmware's sensor_status_handler at 0x4D12 dispatches read commands
+# on the 16-bit address field. Address 0x0000 = version string.
+# Dedicated READ handlers: F003, F004, F007, F008, F009.
+# F001, F002, F005, F006 are write-only (no READ handler in firmware).
+# Community espkyogate uses F004 (CMD_GET_SENSOR_STATUS) for sensor polling.
+# Addresses >= 0xC000 trigger direct EEPROM read.
 
-CMD_GET_VERSION = bytes([0xF0, 0x00, 0x00, 0x0B, 0x00, 0xFB])   # F000: firmware version string
-CMD_GET_ZONE_TAMPER = bytes([0xF0, 0x01, 0xF0, 0x0A, 0x00, 0xED])  # F001: zone tamper/fault status
-CMD_GET_SENSOR = bytes([0xF0, 0x04, 0xF0, 0x0A, 0x00, 0xEE])    # F002: real-time sensor status (NOTE: addr field is 0xF004, sub-reg is F002)
-CMD_GET_SYSTEM_FLAGS = bytes([0xF0, 0x03, 0xF0, 0x0A, 0x00, 0xEF])  # F003: system flags / arm status
-CMD_GET_REALTIME_SENSOR = bytes([0xF0, 0x04, 0xF0, 0x0A, 0x00, 0xF0])  # F004: raw sensor input state
-CMD_GET_EVENT_LOG = bytes([0xF0, 0x05, 0xF0, 0x0A, 0x00, 0xF1])  # F005: event log entries
-CMD_GET_ACCESS_CODES = bytes([0xF0, 0x06, 0xF0, 0x0A, 0x00, 0xF2])  # F006: user/access codes
-CMD_GET_DATETIME = bytes([0xF0, 0x07, 0xF0, 0x05, 0x00, 0xE8])   # F007: current date/time (6 bytes)
-CMD_GET_OUTPUT_STATUS = bytes([0xF0, 0x08, 0xF0, 0x0A, 0x00, 0xF4])  # F008: output status
-CMD_GET_EXTENDED_STATUS = bytes([0xF0, 0x09, 0xF0, 0x0A, 0x00, 0xF5])  # F009: extended status / HW diag
+CMD_GET_VERSION = bytes([0xF0, 0x00, 0x00, 0x0B, 0x00, 0xFB])          # 0x0000: firmware version (12B)
+CMD_GET_SENSOR = bytes([0xF0, 0x04, 0xF0, 0x0A, 0x00, 0xEE])          # F004: zone sensor + I/O (11B) — community CMD_GET_SENSOR_STATUS
+CMD_GET_PARTITION_STATUS = bytes([0xF0, 0x03, 0xF0, 0x05, 0x00, 0xE8]) # F003: partition arm/system status (6B from FF09)
+CMD_GET_BNET_STATUS = bytes([0xF0, 0x07, 0xF0, 0x00, 0x00, 0xE7])     # F007: BNet device poll / activity (1B)
+CMD_GET_OUTPUT_ACTIVITY = bytes([0xF0, 0x08, 0xF0, 0x00, 0x00, 0xE8])  # F008: output/activity status byte (1B from FF25)
+CMD_GET_FW_CONFIG = bytes([0xF0, 0x09, 0xF0, 0x0B, 0x00, 0xF4])       # F009: firmware config block (12B from FD10)
 
 CMD_RESET_ALARMS = bytes([0x0F, 0x05, 0xF0, 0x01, 0x00, 0x05, 0xFF, 0x00, 0xFF])
 

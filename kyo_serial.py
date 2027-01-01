@@ -14,6 +14,10 @@ Usage:
     python3 kyo_serial.py /dev/ttyUSB0 --timers         # Partition timers
     python3 kyo_serial.py /dev/ttyUSB0 --esn            # Wireless zone serial numbers
     python3 kyo_serial.py /dev/ttyUSB0 --events 50      # Last 50 event log entries
+    python3 kyo_serial.py /dev/ttyUSB0 --partition-flags  # Real-time partition flags (F003)
+    python3 kyo_serial.py /dev/ttyUSB0 --bnet           # BNet device status (F007)
+    python3 kyo_serial.py /dev/ttyUSB0 --output-status  # Output activity status (F008)
+    python3 kyo_serial.py /dev/ttyUSB0 --fw-config      # Firmware config block (F009)
     python3 kyo_serial.py /dev/ttyUSB0 --scan           # Memory scan (config dump)
     python3 kyo_serial.py /dev/ttyUSB0 --all            # Everything
     python3 kyo_serial.py /dev/ttyUSB0 --arm 1,2        # Arm partitions 1,2
@@ -217,6 +221,49 @@ def _print_memory_scan(blocks, start, end):
             print(f"0x{row_addr:04X}: {hex_str} |{ascii_str}|")
 
 
+def _print_partition_flags(data):
+    if data is None:
+        print("Read failed")
+        return
+
+    print(f"\n=== Partition Flags (F003 — runtime RAM) ===")
+    print(f"Raw bytes: {data['hex']}")
+    for i, b in enumerate(data['raw']):
+        print(f"  FF{0x09+i:02X}: 0x{b:02X}  ({b:08b})")
+
+
+def _print_bnet_status(data):
+    if data is None:
+        print("Read failed")
+        return
+
+    print(f"\n=== BNet Status (F007) ===")
+    print(f"Activity counter: 0x{data['activity']:02X} ({data['activity']})")
+    print(f"Device active: {'Yes' if data['active'] else 'No'}")
+
+
+def _print_output_activity(data):
+    if data is None:
+        print("Read failed")
+        return
+
+    print(f"\n=== Output Activity (F008) ===")
+    print(f"Status byte: {data['hex']}  ({data['status']:08b})")
+
+
+def _print_fw_config(data):
+    if data is None:
+        print("Read failed")
+        return
+
+    print(f"\n=== Firmware Config (F009) ===")
+    print(f"Raw bytes: {data['hex']}")
+    ascii_str = ''.join(chr(b) if 0x20 <= b <= 0x7E else '.' for b in data['raw'])
+    print(f"ASCII:      {ascii_str}")
+    for i, b in enumerate(data['raw']):
+        print(f"  FD{0x10+i:02X}: 0x{b:02X}  ({b:08b})")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description='Bentel KYO Serial Communication Tool',
@@ -236,6 +283,14 @@ def main():
                         help='Read event log (default: last 50)')
     parser.add_argument('--scan', nargs='?', const='0x0000-0x03FF',
                         help='Memory scan (default: 0x0000-0x03FF)')
+    parser.add_argument('--partition-flags', action='store_true',
+                        help='Read real-time partition flags (F003)')
+    parser.add_argument('--bnet', action='store_true',
+                        help='Read BNet device status (F007)')
+    parser.add_argument('--output-status', action='store_true',
+                        help='Read output activity status (F008)')
+    parser.add_argument('--fw-config', action='store_true',
+                        help='Read firmware configuration block (F009)')
     parser.add_argument('--all', action='store_true', help='Read everything')
     parser.add_argument('-v', '--verbose', action='store_true', help='Show TX/RX hex')
     parser.add_argument('--no-mask', action='store_true',
@@ -257,16 +312,19 @@ def main():
     write_grp.add_argument('--sync-time', action='store_true', help='Sync panel time to PC')
     write_grp.add_argument('--bypass', type=int, metavar='ZONE', help='Bypass zone N')
     write_grp.add_argument('--unbypass', type=int, metavar='ZONE', help='Unbypass zone N')
+    write_grp.add_argument('--session-reset', action='store_true',
+                           help='Reset serial monitoring session')
 
     args = parser.parse_args()
 
     has_read = any([args.info, args.status, args.codes, args.names, args.zones,
                      args.timers, args.esn, args.events is not None, args.scan,
-                     args.all])
+                     args.partition_flags, args.bnet, args.output_status,
+                     args.fw_config, args.all])
     has_write = any([args.arm, args.arm_partial, args.arm_night, args.disarm,
                      args.reset_alarms, args.output_on, args.output_off,
                      args.output_pulse, args.sync_time, args.bypass,
-                     args.unbypass])
+                     args.unbypass, args.session_reset])
     if not has_read and not has_write:
         args.info = True
 
@@ -307,6 +365,18 @@ def main():
 
         if args.all or args.esn:
             _print_esn(panel.read_zone_esn())
+
+        if args.all or args.partition_flags:
+            _print_partition_flags(panel.read_partition_flags())
+
+        if args.all or args.bnet:
+            _print_bnet_status(panel.read_bnet_status())
+
+        if args.all or args.output_status:
+            _print_output_activity(panel.read_output_activity())
+
+        if args.all or args.fw_config:
+            _print_fw_config(panel.read_fw_config())
 
         if args.events is not None:
             _print_events(panel.read_event_log(max_events=args.events))
@@ -381,6 +451,9 @@ def main():
         if args.unbypass:
             _run_write(f"Unbypassing zone {args.unbypass}",
                        panel.include_zone, args.unbypass)
+
+        if args.session_reset:
+            _run_write("Resetting serial session", panel.session_reset)
 
     except Exception as e:
         if 'serial' in type(e).__module__:
