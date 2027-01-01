@@ -202,25 +202,46 @@ runs from external NOR flash; the bootloader occupies 0x0000–0x1FFF).
 | `exclude_zone(n)` / `include_zone(n)` | Bypass/restore a zone |
 | `activate_output(n)` / `deactivate_output(n)` | Control outputs |
 | `pulse_output(n, ms)` | Pulse an output for N milliseconds |
+| `read_datetime()` | Read current panel date/time (F007) |
+| `read_zone_tamper()` | Read zone tamper/fault status (F001) |
+| `read_system_flags()` | Read system flags / arm status (F003) |
+| `read_output_status()` | Read output activation status (F008) |
+| `session_reset()` | Reset monitoring session (sub-cmd 0x0D) |
 | `firmware_upgrader(progress_cb)` | Create a FirmwareUpgrader from this connection |
 
 ## Serial protocol
 
-The KYO panels use a simple framed protocol over RS-232:
+The KYO panels use a simple framed protocol over RS-232.
+See [docs/PROTOCOL.md](docs/PROTOCOL.md) for the complete protocol reference
+including all 10 read sub-registers, 17 write sub-commands, 28 undocumented
+event codes, and EEPROM layout.
 
 **Read frame** (host → panel):
 ```
-F0 ADDR_LO ADDR_HI (LEN-1)_LO (LEN-1)_HI HDR_CHK
+F0 ADDR_LO ADDR_HI (LEN-1) 00 HDR_CHK
 ```
 
 **Write frame** (host → panel):
 ```
-0F ADDR_LO ADDR_HI (LEN-1)_LO (LEN-1)_HI HDR_CHK DATA... PAYLOAD_CHK
+0F B1 B2 B3 00 SUB_CMD [DATA...] PAYLOAD_CHK
 ```
 
-Where `HDR_CHK` is the additive checksum of the first 5 header bytes, and
-`PAYLOAD_CHK` is the additive checksum of the data bytes. Maximum payload
-per frame: 64 bytes (larger writes are chunked automatically).
+Where `HDR_CHK = sum(bytes[0:5]) & 0xFF` and `PAYLOAD_CHK = sum(data) & 0xFF`.
+
+### Read sub-registers (F000–F009)
+
+| Register | Content |
+|----------|---------|
+| F000 | Firmware version |
+| F001 | Zone tamper/fault status |
+| F002 | Real-time sensor status |
+| F003 | System flags / arm status |
+| F004 | Raw sensor input state |
+| F005 | Event log entries |
+| F006 | User/access codes |
+| F007 | Date/time |
+| F008 | Output status |
+| F009 | Extended status / HW diagnostic |
 
 **Firmware transfer** uses raw 128-byte blocks at 38400 baud with single-byte
 checksum echo — see `firmware.py` for the complete 15-step upgrade sequence.
