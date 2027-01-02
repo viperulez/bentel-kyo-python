@@ -845,6 +845,30 @@ class TestParseConfigBlock:
         assert result['timer_partition_016F'] == 80
         assert result['timer_partition_0172'] == 110
 
+    def test_parse_kyo32g_extended(self):
+        """KYO32G extended block decomposes into 63 individual fields."""
+        data = list(range(63))
+        result = models.parse_config_block('kyo32g_extended', data)
+        assert result is not None
+        assert len(result) == 63
+        # Group A: offsets 0-16
+        assert result['g_entity_cfg_01F5'] == 0
+        assert result['g_entity_cfg_0205'] == 16
+        # Group B: offsets 17-40
+        assert result['g_zone_reg_0206'] == 17
+        assert result['g_zone_reg_021D'] == 40
+        # Group C: offsets 41-46
+        assert result['g_wls_cfg_021E'] == 41
+        assert result['g_wls_cfg_0223'] == 46
+        # Group D: offsets 47-52
+        assert result['g_zone_reg_0224'] == 47
+        assert result['g_zone_reg_0229'] == 52
+        # Offset 53: unused
+        assert result['g_unused_022A'] == 53
+        # Group E: offsets 54-62
+        assert result['g_out_cfg_022B'] == 54
+        assert result['g_out_cfg_0233'] == 62
+
 
 class TestParseAllConfigBlocks:
     """Tests for parse_all_config_blocks function."""

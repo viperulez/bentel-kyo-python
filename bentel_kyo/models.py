@@ -522,10 +522,84 @@ FULL_CONFIG_FIELDS = {
     ],
 
     # ── kyo32g_extended: 0x01F5, 63 bytes (KYO32G only) ─────────────
-    # KYO32G extended memory. Sequential read 0x01F5-0x0233.
-    # Kyo_Unit: FUN_005bbb38 (download), FUN_005c00c0 (upload)
+    # KYO32G extended memory. 62/63 bytes read individually by FUN_005bbb38.
+    # 5 sub-groups from code flow analysis:
+    #   A (off 0-16):  range-check PTR_00603e5c, stride 0x22 — per-entity BPI
+    #   B (off 17-40): zone equality checks, grid col 3 — per-zone special
+    #   C (off 41-46): range-check PTR_00603cbc, stride 0x22 — per-entity WLS
+    #   D (off 47-52): zone equality checks, grid col 3 — per-zone special
+    #   E (off 54-62): range-check PTR_00604c4c, stride 0x16, max 8 — outputs
+    # Offset 53 (0x022A) is never read by Kyo_Unit.
     'kyo32g_extended': [
-        (0, 63, 'kyo32g_config_01F5_0233', 'raw'),  # 63 bytes KYO32G extended
+        # Group A: per-entity BPI zone config, 17 bytes
+        (0,  1, 'g_entity_cfg_01F5', 'u8'),   # 0x01F5
+        (1,  1, 'g_entity_cfg_01F6', 'u8'),   # 0x01F6
+        (2,  1, 'g_entity_cfg_01F7', 'u8'),   # 0x01F7
+        (3,  1, 'g_entity_cfg_01F8', 'u8'),   # 0x01F8
+        (4,  1, 'g_entity_cfg_01F9', 'u8'),   # 0x01F9
+        (5,  1, 'g_entity_cfg_01FA', 'u8'),   # 0x01FA
+        (6,  1, 'g_entity_cfg_01FB', 'u8'),   # 0x01FB
+        (7,  1, 'g_entity_cfg_01FC', 'u8'),   # 0x01FC
+        (8,  1, 'g_entity_cfg_01FD', 'u8'),   # 0x01FD
+        (9,  1, 'g_entity_cfg_01FE', 'u8'),   # 0x01FE
+        (10, 1, 'g_entity_cfg_01FF', 'u8'),   # 0x01FF
+        (11, 1, 'g_entity_cfg_0200', 'u8'),   # 0x0200
+        (12, 1, 'g_entity_cfg_0201', 'u8'),   # 0x0201
+        (13, 1, 'g_entity_cfg_0202', 'u8'),   # 0x0202
+        (14, 1, 'g_entity_cfg_0203', 'u8'),   # 0x0203
+        (15, 1, 'g_entity_cfg_0204', 'u8'),   # 0x0204
+        (16, 1, 'g_entity_cfg_0205', 'u8'),   # 0x0205
+        # Group B: per-zone special registers, 24 bytes
+        (17, 1, 'g_zone_reg_0206',   'u8'),   # 0x0206 — zone == PTR_00604cc0
+        (18, 1, 'g_zone_reg_0207',   'u8'),   # 0x0207
+        (19, 1, 'g_zone_reg_0208',   'u8'),   # 0x0208
+        (20, 1, 'g_zone_reg_0209',   'u8'),   # 0x0209
+        (21, 1, 'g_zone_reg_020A',   'u8'),   # 0x020A
+        (22, 1, 'g_zone_reg_020B',   'u8'),   # 0x020B
+        (23, 1, 'g_zone_reg_020C',   'u8'),   # 0x020C
+        (24, 1, 'g_zone_reg_020D',   'u8'),   # 0x020D
+        (25, 1, 'g_zone_reg_020E',   'u8'),   # 0x020E
+        (26, 1, 'g_zone_reg_020F',   'u8'),   # 0x020F
+        (27, 1, 'g_zone_reg_0210',   'u8'),   # 0x0210
+        (28, 1, 'g_zone_reg_0211',   'u8'),   # 0x0211
+        (29, 1, 'g_zone_reg_0212',   'u8'),   # 0x0212
+        (30, 1, 'g_zone_reg_0213',   'u8'),   # 0x0213
+        (31, 1, 'g_zone_reg_0214',   'u8'),   # 0x0214
+        (32, 1, 'g_zone_reg_0215',   'u8'),   # 0x0215
+        (33, 1, 'g_zone_reg_0216',   'u8'),   # 0x0216
+        (34, 1, 'g_zone_reg_0217',   'u8'),   # 0x0217
+        (35, 1, 'g_zone_reg_0218',   'u8'),   # 0x0218
+        (36, 1, 'g_zone_reg_0219',   'u8'),   # 0x0219
+        (37, 1, 'g_zone_reg_021A',   'u8'),   # 0x021A
+        (38, 1, 'g_zone_reg_021B',   'u8'),   # 0x021B
+        (39, 1, 'g_zone_reg_021C',   'u8'),   # 0x021C
+        (40, 1, 'g_zone_reg_021D',   'u8'),   # 0x021D
+        # Group C: per-entity WLS zone config, 6 bytes
+        (41, 1, 'g_wls_cfg_021E',    'u8'),   # 0x021E
+        (42, 1, 'g_wls_cfg_021F',    'u8'),   # 0x021F
+        (43, 1, 'g_wls_cfg_0220',    'u8'),   # 0x0220
+        (44, 1, 'g_wls_cfg_0221',    'u8'),   # 0x0221
+        (45, 1, 'g_wls_cfg_0222',    'u8'),   # 0x0222
+        (46, 1, 'g_wls_cfg_0223',    'u8'),   # 0x0223
+        # Group D: per-zone special registers, 6 bytes
+        (47, 1, 'g_zone_reg_0224',   'u8'),   # 0x0224
+        (48, 1, 'g_zone_reg_0225',   'u8'),   # 0x0225
+        (49, 1, 'g_zone_reg_0226',   'u8'),   # 0x0226
+        (50, 1, 'g_zone_reg_0227',   'u8'),   # 0x0227
+        (51, 1, 'g_zone_reg_0228',   'u8'),   # 0x0228
+        (52, 1, 'g_zone_reg_0229',   'u8'),   # 0x0229
+        # Offset 53: 0x022A — NOT read by Kyo_Unit
+        (53, 1, 'g_unused_022A',     'u8'),   # 0x022A — never read
+        # Group E: per-entity output/partition config, 9 bytes (max 8 entities)
+        (54, 1, 'g_out_cfg_022B',    'u8'),   # 0x022B
+        (55, 1, 'g_out_cfg_022C',    'u8'),   # 0x022C
+        (56, 1, 'g_out_cfg_022D',    'u8'),   # 0x022D
+        (57, 1, 'g_out_cfg_022E',    'u8'),   # 0x022E
+        (58, 1, 'g_out_cfg_022F',    'u8'),   # 0x022F
+        (59, 1, 'g_out_cfg_0230',    'u8'),   # 0x0230
+        (60, 1, 'g_out_cfg_0231',    'u8'),   # 0x0231
+        (61, 1, 'g_out_cfg_0232',    'u8'),   # 0x0232
+        (62, 1, 'g_out_cfg_0233',    'u8'),   # 0x0233
     ],
 
     # ── telephone: 0x03EA, 4 bytes ───────────────────────────────────
