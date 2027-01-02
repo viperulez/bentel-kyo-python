@@ -3,8 +3,9 @@
 Python library and CLI tools for Bentel KYO alarm panels over RS-232 serial.
 
 Supports reading panel status, zones, events, access codes, firmware version,
-performing full firmware upgrades, and direct communication with BGSM-G GSM
-modules — all from the command line or your own Python scripts.
+complete configuration backup/restore (~350 registers), full firmware upgrades,
+and direct communication with BGSM-G GSM modules — all from the command line
+or your own Python scripts.
 
 ## Supported panels
 
@@ -92,16 +93,20 @@ kyo-serial /dev/ttyUSB0 --reset-alarms
 kyo-serial /dev/ttyUSB0 --sync-time
 
 # Bypass/restore zone 5
-kyo-serial /dev/ttyUSB0 --exclude 5
-kyo-serial /dev/ttyUSB0 --include 5
+kyo-serial /dev/ttyUSB0 --bypass 5
+kyo-serial /dev/ttyUSB0 --unbypass 5
 
 # Activate/deactivate output 3
 kyo-serial /dev/ttyUSB0 --output-on 3
 kyo-serial /dev/ttyUSB0 --output-off 3
 
-# Save full panel configuration to file (read-only, safe)
+# Save panel configuration to file (read-only, safe)
 kyo-serial /dev/ttyUSB0 --save-config backup.json
 kyo-serial /dev/ttyUSB0 --save-config backup.json --include-esn --include-raw
+
+# Save COMPLETE configuration (all ~350 registers, for full panel backup)
+kyo-serial /dev/ttyUSB0 --save-full-config backup_full.json
+kyo-serial /dev/ttyUSB0 --save-full-config backup_full.json --include-esn
 
 # Load configuration back (dry-run by default, shows diff)
 kyo-serial /dev/ttyUSB0 --load-config backup.json
@@ -119,9 +124,16 @@ kyo-serial /dev/ttyUSB0 --load-config backup.json --write-codes --confirm
 kyo-serial /dev/ttyUSB0 --load-config backup.json --write-zones --confirm --i-know-what-im-doing
 ```
 
-The save/load feature uses a tiered safety model — each write tier requires
-progressively stronger confirmation flags. The backup file contains access codes
-in cleartext and is automatically protected with `chmod 600`.
+**`--save-config`** saves the ~97 parsed registers (names, codes, zones, timers)
+as structured data. **`--save-full-config`** saves everything `--save-config` does
+plus ~350 additional registers discovered from Kyo_Unit.exe reverse engineering
+(system options, area config, zone attributes, expansion modules, output config,
+event-action tables, communicator settings, and more) — the most complete panel
+backup possible.
+
+The load feature uses a tiered safety model — each write tier requires
+progressively stronger confirmation flags. Backup files contain access codes
+in cleartext and are automatically protected with `chmod 600`.
 
 ### kyo-firmware-upgrade
 
@@ -189,6 +201,30 @@ with KyoPanel('/dev/ttyUSB0') as panel:
     codes = panel.read_access_codes()
     for c in codes:
         print(f"Slot {c['slot']}: {c['pin']} ({c['status']})")
+```
+
+### Complete configuration backup
+
+```python
+from bentel_kyo import KyoPanel
+
+with KyoPanel('/dev/ttyUSB0') as panel:
+    panel.detect_model()
+
+    # Full backup: all ~350 registers
+    config = panel.read_full_config(
+        include_esn=True,
+        progress_cb=lambda name, cur, tot: print(f"  [{cur}/{tot}] {name}")
+    )
+
+    # Save to file (SHA-256 integrity, chmod 600)
+    digest = panel.save_config_to_file(config, 'backup_full.json')
+    print(f"Saved, SHA-256: {digest}")
+
+    # Extended registers are raw byte arrays
+    if 'system_options' in config['extended']:
+        data = config['extended']['system_options']['data']
+        print(f"System options: {len(data)} bytes at 0x{config['extended']['system_options']['address']:04X}")
 ```
 
 ### Firmware upgrade
@@ -296,6 +332,12 @@ runs from external NOR flash; the bootloader occupies 0x0000–0x1FFF).
 | `activate_output(n)` / `deactivate_output(n)` | Control outputs |
 | `pulse_output(n, ms)` | Pulse an output for N milliseconds |
 | `read_bgsm_cid(alternate)` | Read BGSM CID registers (0x0130 or 0x0140) |
+| `save_config(include_esn, ...)` | Read parsed config (names, codes, zones, timers) |
+| `read_full_config(include_esn, ...)` | Read complete config (~350 registers, raw + parsed) |
+| `save_config_to_file(config, path)` | Write config dict to JSON with SHA-256 integrity |
+| `load_config_from_file(path)` | Load config from JSON file |
+| `validate_config_for_load(config)` | Validate config compatibility before restore |
+| `write_register(address, data)` | Write data to EEPROM register |
 | `session_reset()` | Reset monitoring session (sub-cmd 0x0D) |
 | `firmware_upgrader(progress_cb)` | Create a FirmwareUpgrader from this connection |
 
