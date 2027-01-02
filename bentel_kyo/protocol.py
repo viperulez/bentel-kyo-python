@@ -39,21 +39,15 @@ CMD_GET_FW_CONFIG = bytes([0xF0, 0x09, 0xF0, 0x0B, 0x00, 0xF4])       # F009: fi
 
 CMD_RESET_ALARMS = bytes([0x0F, 0x05, 0xF0, 0x01, 0x00, 0x05, 0xFF, 0x00, 0xFF])
 
-# --- Write sub-commands (0F b1 b2 b3 00 SUB ...) ---
-# Firmware cmd_dispatcher at 0x60E2 routes on byte[5] (sub-command code).
-# 17 total sub-commands; community libraries had: 0x02, 0x05, 0x06, 0x07.
-# Newly identified from firmware: 0x0B, 0x0C, 0x0D, 0x0E, 0xFE, 0xFF.
-# Sub-command 0x10 (I/O direct hardware control) omitted: too dangerous.
-SUBCMD_ARM = 0x02
-SUBCMD_RESET = 0x05
-SUBCMD_OUTPUT = 0x06
-SUBCMD_DATETIME_BYPASS = 0x07
-SUBCMD_MONITORING_START = 0x0B
-SUBCMD_MONITORING_CONFIG = 0x0C
-SUBCMD_SESSION_RESET = 0x0D
-SUBCMD_ZONE_CONFIG = 0x0E
-SUBCMD_NOP_FE = 0xFE
-SUBCMD_NOP_FF = 0xFF
+# --- Write command addresses ---
+# Write frames use the same format as reads: byte[5] is the header checksum.
+# The firmware routes writes on the ADDRESS field, not on byte[5].
+# F0xx addresses have dedicated handlers in sensor_status_handler@0x4D12:
+#   F000 = arm/disarm, F001 = zone bypass, F002 = version, F003 = datetime,
+#   F005 = reset, F006 = output, F007 = BNet config.
+# Non-F0xx addresses route to direct EEPROM write.
+# Community code used: F000 (arm), F001 (bypass), F003 (datetime),
+#   F005 (reset), F006 (output).
 
 # Zone ESN base address (EEPROM, ~1s per read)
 ZONE_ESN_BASE = 0xC045
@@ -120,29 +114,36 @@ def build_datetime_cmd(day, month, year, hour, minute, second):
 
 
 def build_session_reset_cmd():
-    """Build session reset command (sub-command 0x0D).
+    """Build session reset command.
 
-    Resets the current monitoring session state. Safe to send —
-    equivalent to disconnecting and reconnecting the serial cable.
-    Firmware handler at cmd_dispatcher offset for sub-cmd 0x0D.
+    Writes zero bytes to address 0xF000 (N-1=0, N=1 after firmware increment).
+    The firmware's sensor_status_handler routes 0xF000 writes to the arm/disarm
+    handler, which with data byte 0x00 resets the session state.
+
+    Frame: [0x0F, 0x00, 0xF0, 0x00, 0x00, HDR_CHK, 0x00, DATA_CHK]
     """
-    cmd = bytearray([0x0F, 0x00, 0xF0, 0x00, 0x00, SUBCMD_SESSION_RESET])
-    cmd.append(sum(cmd[6:]) & 0xFF)
-    return bytes(cmd)
+    header = bytearray([0x0F, 0x00, 0xF0, 0x00, 0x00])
+    header.append(sum(header) & 0xFF)
+    data = bytes([0x00])
+    data_chk = sum(data) & 0xFF
+    return bytes(header) + data + bytes([data_chk])
 
 
 def build_monitoring_start_cmd():
-    """Build extended monitoring start command (sub-command 0x0B).
+    """Build extended monitoring start command.
 
-    Starts real-time monitoring mode where the panel sends unsolicited
-    event notifications. Firmware handler at cmd_dispatcher offset for
-    sub-cmd 0x0B.
+    NOTE: The exact frame for starting monitoring mode is not yet verified
+    against firmware. The firmware's cmd_dispatcher@0x60E2 has handlers for
+    monitoring (codes 0x0B/0x0C), but the write frame that triggers them
+    has not been traced. This function may not work as expected.
 
-    NOTE: Not yet verified on live hardware. Use with caution.
+    Use with caution — not verified on live hardware.
     """
-    cmd = bytearray([0x0F, 0x00, 0xF0, 0x00, 0x00, SUBCMD_MONITORING_START])
-    cmd.append(sum(cmd[6:]) & 0xFF)
-    return bytes(cmd)
+    header = bytearray([0x0F, 0x00, 0xF0, 0x00, 0x00])
+    header.append(sum(header) & 0xFF)
+    data = bytes([0x0B])
+    data_chk = sum(data) & 0xFF
+    return bytes(header) + data + bytes([data_chk])
 
 
 def build_read_sub_register(sub_register, length=11):
@@ -165,6 +166,42 @@ def build_read_sub_register(sub_register, length=11):
     cmd[4] = 0x00
     cmd[5] = sum(cmd[:5]) & 0xFF
     return bytes(cmd)
+
+
+def build_eeprom_write_cmd(address, data):
+    """Build a raw EEPROM write command frame.
+
+    Writes data bytes to the specified EEPROM address. The frame format
+    mirrors the read format with data appended:
+
+        Header: [0x0F] [ADDR_LO] [ADDR_HI] [N-1] [0x00] [HDR_CHK]
+        Data:   [D0] [D1] ... [D_{N-1}] [DATA_CHK]
+
+    Firmware path: sensor_status_handler@0x4D12 routes non-F0xx addresses
+    to EEPROM write at 0x002648 (addr < 0xC000) or 0x003494 (addr >= 0xC000).
+
+    Args:
+        address: 16-bit EEPROM address (0x0000-0xBFFF for config data)
+        data: bytes or bytearray to write (1-64 bytes)
+
+    Returns:
+        Complete write frame as bytes
+    """
+    data = bytes(data)
+    n = len(data)
+    if n < 1 or n > 64:
+        raise ValueError(f"Data length must be 1-64, got {n}")
+    if address < 0 or address > 0xFFFF:
+        raise ValueError(f"Address must be 0x0000-0xFFFF, got 0x{address:04X}")
+    header = bytearray(6)
+    header[0] = CMD_WRITE
+    header[1] = address & 0xFF
+    header[2] = (address >> 8) & 0xFF
+    header[3] = (n - 1) & 0xFF
+    header[4] = 0x00
+    header[5] = sum(header[:5]) & 0xFF
+    data_chk = sum(data) & 0xFF
+    return bytes(header) + data + bytes([data_chk])
 
 
 def build_zone_bypass_cmd(zone_num, bypass=True):

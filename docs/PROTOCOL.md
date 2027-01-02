@@ -43,17 +43,45 @@ The panel responds with the requested data bytes.
 
 ### Write Command (host → panel)
 
+Write frames use the same header structure as reads, with `0x0F` instead
+of `0xF0` and data bytes appended:
+
 ```
-0F B1 B2 B3 B4 SUB_CMD [DATA...] PAYLOAD_CHK
+0F ADDR_LO ADDR_HI (N-1) 00 HDR_CHK [D0 D1 ... D_{N-1}] DATA_CHK
 ```
 
 | Byte | Field | Description |
 |------|-------|-------------|
 | 0 | Command | `0x0F` = Write |
-| 1-4 | Header | Command-specific parameters |
-| 5 | SUB_CMD | Sub-command code (see Section 4) |
-| 6+ | Data | Command payload (variable length) |
-| last | PAYLOAD_CHK | `sum(data_bytes) & 0xFF` |
+| 1 | ADDR_LO | Low byte of address |
+| 2 | ADDR_HI | High byte of address |
+| 3 | N-1 | Data length minus one (max 0x3F = 64 bytes) |
+| 4 | Reserved | Always `0x00` |
+| 5 | HDR_CHK | `sum(bytes[0:5]) & 0xFF` |
+| 6..5+N | Data | N bytes of payload |
+| 6+N | DATA_CHK | `sum(data_bytes) & 0xFF` |
+
+The header checksum formula is identical to read commands. The firmware
+verifies both checksums:
+1. Header: `checksum_verify(frame, 5)` at 0x4E38
+2. Data: `checksum_verify(frame+6, N)` at 0x5094
+
+The address field determines the command type:
+- **F0xx addresses** (0xF000–0xF007) → dedicated command handlers (see Section 4)
+- **Non-F0xx addresses** → raw EEPROM write (see Section 4.2)
+
+### EEPROM Write Command (host → panel)
+
+```python
+from bentel_kyo.protocol import build_eeprom_write_cmd
+
+cmd = build_eeprom_write_cmd(0x016F, bytes([0x1E, 0x1E, 0x03]))
+# → 0f 6f 01 02 00 81 1e 1e 03 3f
+```
+
+The firmware routes non-F0xx addresses to EEPROM write functions:
+- Addresses < 0xC000 → write via 0x002648 (low-address path)
+- Addresses ≥ 0xC000 → write via 0x003494 (high-address, relative: addr − 0xC000)
 
 ### Command Recognition
 
@@ -100,55 +128,100 @@ cmd = build_read_sub_register(0x03, length=6)  # F003: partition status
 
 ---
 
-## 4. Write Sub-Commands
+## 4. Write Commands
 
-The firmware's `cmd_dispatcher` at `0x60E2` routes write commands based on
-`byte[5]` (the sub-command code). 17 sub-commands are implemented.
+Write commands are processed in two layers:
 
-The write frame also uses addresses in the F0xx range (F000–F007) for
-sub-register writes. These are distinct from the read sub-registers —
-F001, F002, F005, F006 exist only as write targets.
+1. **`sensor_status_handler` at `0x4D12`** (primary): receives serial frames,
+   verifies checksums, routes on the **address field**:
+   - F0xx addresses → dedicated handlers (Section 4.1)
+   - Non-F0xx addresses → raw EEPROM write (Section 4.2)
 
-| Sub-Cmd | Function | Payload | Status |
-|---------|----------|---------|--------|
-| 0x01 | Zone config write | Zone bitmasks | Documented |
-| 0x02 | Arm/disarm partitions | Total + partial masks | Documented |
-| 0x03 | Access code write | Code data | Documented |
-| 0x04 | Partition config | Config bytes | Documented |
-| 0x05 | Reset alarms | `0xFF 0x00 0xFF` | Documented |
-| 0x06 | Output control | Activate/deactivate masks | Documented |
-| 0x07 | Date/time + zone bypass | DD MM YY HH MM SS or bypass mask | Documented |
-| 0x08 | Timer config | Entry/exit delay values | Documented |
-| 0x09 | System config write | Config bytes | Documented |
-| 0x0A | Name write | Zone/partition/output names | Documented |
-| 0x0B | Extended monitoring start | (minimal) | From firmware |
-| 0x0C | Extended monitoring config | Configuration bytes | From firmware |
-| 0x0D | Session reset | (no payload) | From firmware |
-| 0x0E | Zone config update (DE32 table) | Zone config bitmask | From firmware |
-| 0x10 | I/O direct hardware control | Port/bit commands | From firmware (dangerous, not in library) |
-| 0xFE | NOP | (ignored) | From firmware |
-| 0xFF | NOP | (ignored) | From firmware |
+2. **`cmd_dispatcher` at `0x60E2`** (secondary): operates on 0x1A-byte slots
+   filled by the serial handler. Routes on a slot byte derived from `byte[5]`
+   (the header checksum).
 
-### Write-side F0xx Handlers
+### 4.1 F0xx Write Handlers (Address-Based)
 
-These operate on the address field (not byte[5]):
+For F0xx-addressed write commands, `byte[5]` (the header checksum) is
+numerically determined by the address and data length. The firmware routes
+on the address, not on `byte[5]` directly.
+
+| Address | HDR_CHK | Function | Payload | Status |
+|---------|---------|----------|---------|--------|
+| F000 | 0x02 | Arm/disarm partitions | Total + partial masks (3B) | Implemented |
+| F001 | 0x07 | Zone bypass (exclude/include) | Zone bitmasks (8B) | Implemented |
+| F002 | — | System validation | 3 validation bytes | From firmware |
+| F003 | 0x07 | Date/time set | DD MM YY HH MM SS (6B) | Implemented |
+| F005 | 0x05 | Reset alarms | Partition mask (1B) | Implemented |
+| F006 | 0x06 | Output control | Activate/deactivate masks (2B) | Implemented |
+| F007 | — | BNet device config | Device config (2B) | From firmware |
+
+### 4.2 Raw EEPROM Write (Non-F0xx Addresses)
+
+For addresses outside the F0xx range, `sensor_status_handler` writes
+directly to EEPROM. This is how Kyo_Unit.exe writes all configuration
+data: zone names, timer values, access codes, zone config.
+
+The frame format is:
+```
+0F ADDR_LO ADDR_HI (N-1) 00 HDR_CHK [DATA...N bytes] DATA_CHK
+```
+
+Address routing:
+- 0x0000–0xBFFF → `bsr 0x002648` (low-address EEPROM write)
+- 0xC000–0xFFFF → `bsr 0x003494` (high-address, relative: addr − 0xC000)
+- Special: 0x14FD skips PBDDR.4 flag; 0x0B38–0x0CB7 sets BNet flag
+
+Maximum 64 bytes per write (frame[3] max = 0x3F).
+
+### 4.3 cmd_dispatcher Sub-Commands
+
+The secondary dispatcher (`cmd_dispatcher` at `0x60E2`) handles 17
+sub-command values from the slot structure. Some overlap with the F0xx
+handlers above; others operate independently.
+
+| Value | Function | Notes |
+|-------|----------|-------|
+| 0x00 | Init monitoring slot | — |
+| 0x01 | Zone state bitmask | F000 write-side |
+| 0x02 | Arm check (bit match) | — |
+| 0x03 | Disarm check (bit match) | — |
+| 0x04 | Partition config (PGDDR.0) | — |
+| 0x05 | Reset alarms (EEPROM path) | — |
+| 0x06 | Output control (PGDDR.0, .1) | — |
+| 0x07 | Datetime + bypass (EEPROM + zone mask) | — |
+| 0x08–0x0A | **Generic EEPROM byte/nibble handler** at 0x62D0 | Used internally by panel |
+| 0x0B | Extended monitoring start (handler @0x6BBA) | — |
+| 0x0C | Extended monitoring config | — |
+| 0x0D | Session reset (monitor_session_reset @0x6368) | — |
+| 0x0E | Zone config update (DE32 table) | — |
+| 0x10 | I/O direct hardware control | **Dangerous, not in library** |
+| 0xFE | NOP | — |
+| 0xFF | NOP | — |
+
+### F0xx Write-Side RAM Targets
 
 | Address | Target RAM | Function |
 |---------|-----------|----------|
-| 0x0000 (F000) | E978 + events | Zone status buffer update, triggers events 0x01BC, 0x0140, 0x0148 |
-| 0xF001 | E98C (zone tamper bitmask) | Per-zone tamper/fault update, generates events 0x0038/0x0058 per zone |
-| 0xF002 | EF4C, EEF4 | System validation + state write (validates via 3 bytes at EEPROM 0x01FC) |
-| 0xF003 | EDEE (clears bit 8) | Configuration reset via bootloader |
-| 0xF005 | EE75 (OR update) | Event generation + system config monitoring flag update |
-| 0xF006 | E91A (OR-AND mask) | Zone/partition flag mask update (output control bitmask) |
-| 0xF007 | EA18/EA19+n*20 | BNet device configuration write, device index from frame byte[8] |
+| F000 | E978 + events | Zone status buffer update, triggers events 0x01BC, 0x0140, 0x0148 |
+| F001 | E98C (zone tamper bitmask) | Per-zone tamper/fault update, generates events 0x0038/0x0058 per zone |
+| F002 | EF4C, EEF4 | System validation + state write (validates via 3 bytes at EEPROM 0x01FC) |
+| F003 | EDEE (clears bit 8) | Bootloader reset trigger (sets P9DR.0) |
+| F005 | EE75 (OR update) | Event generation + system config monitoring flag update |
+| F006 | E91A (OR-AND mask) | Zone/partition flag mask update (output control bitmask) |
+| F007 | EA18/EA19+n*20 | BNet device configuration write, device index from frame byte[8] |
 
-### Sub-command 0x0D: Session Reset
+### Session Reset
 
-Resets the current monitoring session. Equivalent to disconnecting and
-reconnecting. Safe to use for recovery from desynchronized state.
+Sends a write to address 0xF000 with a single data byte of 0x00, which the
+firmware routes to the arm/disarm handler. With zero data, this resets the
+current monitoring session state.
 
-### Sub-command 0x10: I/O Direct Control
+Fixed in v2.3.0: previous versions sent an incorrect header checksum (0x0D
+instead of 0xFF), causing the panel to silently drop the frame.
+
+### I/O Direct Control (Sub-Command 0x10)
 
 **Not included in the library.** This command allows direct manipulation
 of hardware I/O ports, bypassing all safety logic. Incorrect use can

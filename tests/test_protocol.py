@@ -79,7 +79,12 @@ def test_build_datetime_cmd():
 def test_build_session_reset():
     cmd = proto.build_session_reset_cmd()
     assert cmd[0] == 0x0F
-    assert cmd[5] == proto.SUBCMD_SESSION_RESET
+    assert cmd[1] == 0x00  # ADDR_LO
+    assert cmd[2] == 0xF0  # ADDR_HI → address 0xF000
+    assert cmd[5] == sum(cmd[:5]) & 0xFF  # HDR_CHK = 0xFF
+    assert cmd[5] == 0xFF
+    assert cmd[6] == 0x00  # data byte
+    assert cmd[7] == 0x00  # DATA_CHK
 
 
 def test_build_zone_bypass():
@@ -94,6 +99,75 @@ def test_build_zone_bypass():
 def test_build_read_sub_register():
     cmd = proto.build_read_sub_register(4, 11)
     assert cmd == bytes([0xF0, 0x04, 0xF0, 0x0A, 0x00, 0xEE])
+
+
+def test_build_eeprom_write_cmd_basic():
+    """Single byte write to timer address 0x016F."""
+    cmd = proto.build_eeprom_write_cmd(0x016F, bytes([0x1E]))
+    assert cmd[0] == 0x0F       # write marker
+    assert cmd[1] == 0x6F       # ADDR_LO
+    assert cmd[2] == 0x01       # ADDR_HI
+    assert cmd[3] == 0x00       # N-1 = 0 (1 byte)
+    assert cmd[4] == 0x00       # fixed
+    assert cmd[5] == sum(cmd[:5]) & 0xFF  # header checksum
+    assert cmd[6] == 0x1E       # data byte
+    assert cmd[7] == 0x1E       # data checksum = sum of data
+    assert len(cmd) == 8
+
+
+def test_build_eeprom_write_cmd_multi():
+    """Multi-byte write to zone name address."""
+    data = b'Ingresso\x00\x00\x00\x00\x00\x00\x00\x00'
+    cmd = proto.build_eeprom_write_cmd(0x019B, data)
+    assert cmd[0] == 0x0F
+    assert cmd[1] == 0x9B
+    assert cmd[2] == 0x01
+    assert cmd[3] == len(data) - 1
+    assert cmd[5] == sum(cmd[:5]) & 0xFF
+    assert cmd[6:6+len(data)] == data
+    assert cmd[-1] == sum(data) & 0xFF
+    assert len(cmd) == 6 + len(data) + 1
+
+
+def test_build_eeprom_write_cmd_header_checksum():
+    """Verify header checksum for various addresses."""
+    for addr in [0x016F, 0x019E, 0x009F, 0x0000, 0x03FF]:
+        cmd = proto.build_eeprom_write_cmd(addr, bytes([0xAA, 0xBB]))
+        assert cmd[5] == (0x0F + (addr & 0xFF) + ((addr >> 8) & 0xFF) + 0x01 + 0x00) & 0xFF
+
+
+def test_build_eeprom_write_cmd_data_checksum():
+    """Verify data checksum matches firmware expectation."""
+    data = bytes([0x10, 0x20, 0x30, 0x40])
+    cmd = proto.build_eeprom_write_cmd(0x0100, data)
+    assert cmd[-1] == (0x10 + 0x20 + 0x30 + 0x40) & 0xFF
+
+
+def test_build_eeprom_write_cmd_max_length():
+    """64-byte write (firmware max: frame[3] = 0x3F)."""
+    data = bytes(range(64))
+    cmd = proto.build_eeprom_write_cmd(0x0000, data)
+    assert cmd[3] == 0x3F  # N-1 = 63
+    assert len(cmd) == 6 + 64 + 1
+
+
+def test_build_eeprom_write_cmd_symmetry_with_read():
+    """Write frame header is the mirror of read frame with 0x0F instead of 0xF0."""
+    addr, length = 0x016F, 4
+    read_cmd = proto.build_read_cmd(addr, length)
+    write_cmd = proto.build_eeprom_write_cmd(addr, bytes([0] * length))
+    assert read_cmd[0] == 0xF0
+    assert write_cmd[0] == 0x0F
+    assert read_cmd[1:5] == write_cmd[1:5]
+
+
+def test_build_eeprom_write_cmd_validates_length():
+    """Reject empty or oversized data."""
+    import pytest
+    with pytest.raises(ValueError):
+        proto.build_eeprom_write_cmd(0x0100, b'')
+    with pytest.raises(ValueError):
+        proto.build_eeprom_write_cmd(0x0100, bytes(65))
 
 
 def test_fixed_commands():

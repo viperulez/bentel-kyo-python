@@ -98,7 +98,30 @@ kyo-serial /dev/ttyUSB0 --include 5
 # Activate/deactivate output 3
 kyo-serial /dev/ttyUSB0 --output-on 3
 kyo-serial /dev/ttyUSB0 --output-off 3
+
+# Save full panel configuration to file (read-only, safe)
+kyo-serial /dev/ttyUSB0 --save-config backup.json
+kyo-serial /dev/ttyUSB0 --save-config backup.json --include-esn --include-raw
+
+# Load configuration back (dry-run by default, shows diff)
+kyo-serial /dev/ttyUSB0 --load-config backup.json
+
+# Restore zone/partition/code names (safe — only display strings)
+kyo-serial /dev/ttyUSB0 --load-config backup.json --write-names
+
+# Restore partition timers (low risk — reversible from keypad)
+kyo-serial /dev/ttyUSB0 --load-config backup.json --write-timers
+
+# Restore access codes/PINs (medium risk — requires --confirm)
+kyo-serial /dev/ttyUSB0 --load-config backup.json --write-codes --confirm
+
+# Restore zone configuration (HIGH risk — requires double confirm)
+kyo-serial /dev/ttyUSB0 --load-config backup.json --write-zones --confirm --i-know-what-im-doing
 ```
+
+The save/load feature uses a tiered safety model — each write tier requires
+progressively stronger confirmation flags. The backup file contains access codes
+in cleartext and is automatically protected with `chmod 600`.
 
 ### kyo-firmware-upgrade
 

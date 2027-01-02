@@ -13,6 +13,8 @@ Usage:
     panel.close()
 """
 
+import hashlib
+import json
 import serial
 import time
 
@@ -801,7 +803,278 @@ class KyoPanel:
 
         return blocks if blocks else None
 
+    # ---- CONFIG SAVE/LOAD ----
+
+    def save_config(self, include_esn=False, include_raw=False, progress_cb=None):
+        """Read full panel configuration and return as a structured dict.
+
+        This performs ONLY read operations — zero risk to the panel.
+
+        Args:
+            include_esn: if True, read wireless zone ESN (slow, ~1s per zone)
+            include_raw: if True, include raw memory dump (0x0000-0x03FF)
+            progress_cb: optional callback(step_name, current, total)
+
+        Returns:
+            dict with meta, config, snapshot sections (see docs/SAVE_LOAD_CONFIG_PLAN.md)
+            None if panel detection failed
+        """
+        if not self.model_info:
+            info = self.detect_model()
+            if info is None:
+                return None
+
+        total_steps = 8 + (1 if include_esn else 0) + (1 if include_raw else 0)
+        step = 0
+
+        def _progress(name):
+            nonlocal step
+            step += 1
+            if progress_cb:
+                progress_cb(name, step, total_steps)
+
+        from datetime import datetime, timezone
+        from . import __version__
+
+        result = {
+            'meta': {
+                'tool_version': __version__,
+                'timestamp': datetime.now(timezone.utc).isoformat(),
+                'panel': {
+                    'model': self.model,
+                    'firmware': self.firmware or '(unknown)',
+                    'family': self.family,
+                    'zones': self.model_info['zones'],
+                    'partitions': self.model_info['partitions'],
+                    'codes': self.model_info['codes'],
+                },
+            },
+            'config': {},
+            'snapshot': {},
+        }
+
+        _progress('access_codes')
+        codes = self.read_access_codes()
+        if codes is not None:
+            result['config']['access_codes'] = codes
+
+        _progress('zone_names')
+        zone_names = self.read_names('zone')
+        if zone_names is not None:
+            result['config']['zone_names'] = zone_names
+
+        _progress('partition_names')
+        part_names = self.read_names('partition')
+        if part_names is not None:
+            result['config']['partition_names'] = part_names
+
+        _progress('code_names')
+        code_names = self.read_names('code')
+        if code_names is not None:
+            result['config']['code_names'] = code_names
+
+        _progress('zone_config')
+        zone_config = self.read_zone_config()
+        if zone_config is not None:
+            result['config']['zone_config'] = zone_config
+
+        _progress('timers')
+        timers = self.read_timers()
+        if timers is not None:
+            result['config']['timers'] = timers
+
+        _progress('bgsm_cid')
+        bgsm_primary = self.read_bgsm_cid(alternate=False)
+        bgsm_alt = self.read_bgsm_cid(alternate=True)
+        bgsm = {}
+        if bgsm_primary is not None:
+            bgsm['primary'] = bgsm_primary
+        if bgsm_alt is not None:
+            bgsm['alternate'] = bgsm_alt
+        if bgsm:
+            result['config']['bgsm_cid'] = bgsm
+
+        if include_esn:
+            _progress('zone_esn')
+            esn = self.read_zone_esn()
+            if esn is not None:
+                result['config']['zone_esn'] = esn
+
+        _progress('snapshot')
+        sensor = self.read_sensor_status()
+        if sensor is not None:
+            result['snapshot']['sensor_status'] = sensor
+        part_status = self.read_partition_status()
+        if part_status is not None:
+            result['snapshot']['partition_status'] = part_status
+        part_flags = self.read_partition_flags()
+        if part_flags is not None:
+            result['snapshot']['partition_flags'] = part_flags
+        bnet = self.read_bnet_status()
+        if bnet is not None:
+            result['snapshot']['bnet_status'] = bnet
+        output = self.read_output_activity()
+        if output is not None:
+            result['snapshot']['output_activity'] = output
+        fw_config = self.read_fw_config()
+        if fw_config is not None:
+            result['snapshot']['fw_config'] = fw_config
+
+        if include_raw:
+            import base64
+            _progress('raw_memory')
+            blocks = self.memory_scan(0x0000, 0x03FF, mask_codes=False)
+            if blocks is not None:
+                raw_data = bytearray(0x0400)
+                for block in blocks:
+                    addr = block['address']
+                    for i, b in enumerate(block['data']):
+                        if addr + i < len(raw_data):
+                            raw_data[addr + i] = b
+                result['raw_memory'] = {
+                    'range': '0x0000-0x03FF',
+                    'data_base64': base64.b64encode(bytes(raw_data)).decode('ascii'),
+                }
+
+        return result
+
+    @staticmethod
+    def save_config_to_file(config_dict, filepath):
+        """Write config dict to a JSON file with integrity checksum.
+
+        Args:
+            config_dict: dict from save_config()
+            filepath: output file path
+
+        Returns:
+            SHA-256 hex digest of the JSON content
+        """
+        json_str = json.dumps(config_dict, indent=2, ensure_ascii=False)
+        digest = hashlib.sha256(json_str.encode('utf-8')).hexdigest()
+
+        wrapper = {
+            'checksum_sha256': digest,
+            'data': config_dict,
+        }
+        with open(filepath, 'w', encoding='utf-8') as f:
+            json.dump(wrapper, f, indent=2, ensure_ascii=False)
+            f.write('\n')
+
+        return digest
+
+    @staticmethod
+    def load_config_from_file(filepath):
+        """Load and validate a config file.
+
+        Args:
+            filepath: path to JSON config file
+
+        Returns:
+            tuple (config_dict, warnings) where warnings is a list of strings
+
+        Raises:
+            ValueError: if file is corrupted or format is invalid
+        """
+        with open(filepath, 'r', encoding='utf-8') as f:
+            wrapper = json.load(f)
+
+        if 'checksum_sha256' not in wrapper or 'data' not in wrapper:
+            raise ValueError("Invalid config file format (missing checksum or data)")
+
+        config = wrapper['data']
+        stored_checksum = wrapper['checksum_sha256']
+        computed = hashlib.sha256(
+            json.dumps(config, indent=2, ensure_ascii=False).encode('utf-8')
+        ).hexdigest()
+
+        if computed != stored_checksum:
+            raise ValueError(
+                f"Checksum mismatch: file may be corrupted or manually edited\n"
+                f"  stored:   {stored_checksum}\n"
+                f"  computed: {computed}"
+            )
+
+        warnings = []
+
+        if 'meta' not in config:
+            raise ValueError("Invalid config: missing 'meta' section")
+        if 'config' not in config:
+            raise ValueError("Invalid config: missing 'config' section")
+
+        return config, warnings
+
+    def validate_config_for_load(self, config):
+        """Check if a saved config is compatible with the connected panel.
+
+        Args:
+            config: dict from load_config_from_file()
+
+        Returns:
+            tuple (ok, warnings) where ok is bool, warnings is list of strings
+        """
+        warnings = []
+        meta = config.get('meta', {})
+        panel_meta = meta.get('panel', {})
+
+        saved_family = panel_meta.get('family', '')
+        if saved_family != self.family:
+            return False, [f"Family mismatch: saved={saved_family}, panel={self.family}"]
+
+        saved_model = panel_meta.get('model', '')
+        if saved_model != self.model:
+            warnings.append(f"Model differs: saved={saved_model}, panel={self.model}")
+
+        saved_fw = panel_meta.get('firmware', '')
+        if saved_fw and self.firmware and saved_fw != self.firmware:
+            warnings.append(f"Firmware differs: saved={saved_fw}, panel={self.firmware}")
+
+        saved_zones = panel_meta.get('zones', 0)
+        if saved_zones != self.model_info['zones']:
+            return False, [f"Zone count mismatch: saved={saved_zones}, panel={self.model_info['zones']}"]
+
+        return True, warnings
+
     # ---- WRITE COMMANDS ----
+
+    def write_register(self, address, data, verify=True, timeout=1.0):
+        """Write data bytes to an EEPROM address.
+
+        Uses the raw EEPROM write protocol (same addressing as read_register).
+
+        Args:
+            address: 16-bit EEPROM address
+            data: bytes to write (1-64 per call)
+            verify: if True, read back and compare after writing
+            timeout: serial timeout in seconds
+
+        Returns:
+            True if write succeeded (and verified if verify=True)
+            False if write failed or verification mismatch
+        """
+        data = bytes(data)
+        if len(data) < 1 or len(data) > 64:
+            raise ValueError(f"Data length must be 1-64, got {len(data)}")
+
+        cmd = proto.build_eeprom_write_cmd(address, data)
+        resp = self._send_recv(cmd, timeout)
+        if resp is None:
+            return False
+
+        if verify:
+            time.sleep(0.1)
+            readback = self.read_register(address, len(data), timeout)
+            if readback is None:
+                if self.verbose:
+                    print(f"  WARN: write verify read-back failed at 0x{address:04X}")
+                return False
+            if readback != data:
+                if self.verbose:
+                    print(f"  WARN: write verify mismatch at 0x{address:04X}")
+                    print(f"    wrote: {data.hex(' ')}")
+                    print(f"    read:  {readback.hex(' ')}")
+                return False
+
+        return True
 
     def arm_partitions(self, total_mask=0, partial_mask=0, partial_d0_mask=0):
         """Arm/disarm partitions. All masks = 0 means disarm all."""

@@ -36,9 +36,11 @@ Based on protocol from:
 """
 
 import argparse
+import os
 import sys
 
 from bentel_kyo import KyoPanel
+from bentel_kyo import models
 
 
 def _mask_pin(pin, show=False):
@@ -282,6 +284,263 @@ def _print_bgsm_cid(data):
         print(f"  Device slot {i//7}: {slot_hex}")
 
 
+def _show_config_diff(panel, saved_config, info):
+    """Show differences between saved config and current panel state."""
+    # Names diff
+    for name_type, label in [('zone_names', 'Zone'), ('partition_names', 'Partition'), ('code_names', 'Code')]:
+        saved = saved_config.get(name_type)
+        if saved is None:
+            continue
+        current = panel.read_names(name_type.replace('_names', ''))
+        if current is None:
+            print(f"\n  {label} names: could not read current state")
+            continue
+        current_map = {n['number']: n['name'] for n in current}
+        diffs = []
+        for s in saved:
+            cur = current_map.get(s['number'], '')
+            if s['name'] != cur:
+                diffs.append((s['number'], cur, s['name']))
+        if diffs:
+            print(f"\n  {label} name changes ({len(diffs)}):")
+            for num, old, new in diffs:
+                print(f"    {label} {num:2d}: '{old}' -> '{new}'")
+        else:
+            print(f"\n  {label} names: no changes")
+
+    # Timers diff
+    saved_timers = saved_config.get('timers')
+    if saved_timers:
+        current_timers = panel.read_timers()
+        if current_timers:
+            diffs = []
+            for sp in saved_timers.get('partitions', []):
+                for cp in current_timers['partitions']:
+                    if cp['number'] == sp['number']:
+                        changes = []
+                        if sp['entry_delay'] != cp['entry_delay']:
+                            changes.append(f"entry {cp['entry_delay']}→{sp['entry_delay']}")
+                        if sp['exit_delay'] != cp['exit_delay']:
+                            changes.append(f"exit {cp['exit_delay']}→{sp['exit_delay']}")
+                        if sp['siren'] != cp['siren']:
+                            changes.append(f"siren {cp['siren']}→{sp['siren']}")
+                        if changes:
+                            diffs.append((sp['number'], ', '.join(changes)))
+            if diffs:
+                print(f"\n  Timer changes ({len(diffs)}):")
+                for num, desc in diffs:
+                    print(f"    Partition {num}: {desc}")
+            else:
+                print(f"\n  Timers: no changes")
+
+    # Codes diff (count only, don't show PINs)
+    saved_codes = saved_config.get('access_codes')
+    if saved_codes:
+        current_codes = panel.read_access_codes()
+        if current_codes:
+            diff_count = 0
+            for sc in saved_codes:
+                for cc in current_codes:
+                    if cc['slot'] == sc['slot'] and cc['raw_bytes'] != sc['raw_bytes']:
+                        diff_count += 1
+            if diff_count:
+                print(f"\n  Access codes: {diff_count} slot(s) differ")
+            else:
+                print(f"\n  Access codes: no changes")
+
+    # Zone config diff
+    saved_zones = saved_config.get('zone_config')
+    if saved_zones:
+        current_zones = panel.read_zone_config()
+        if current_zones:
+            diffs = []
+            current_map = {z['number']: z for z in current_zones}
+            for sz in saved_zones:
+                cz = current_map.get(sz['number'])
+                if cz and sz['raw_bytes'] != cz['raw_bytes']:
+                    diffs.append(sz['number'])
+            if diffs:
+                print(f"\n  Zone config: {len(diffs)} zone(s) differ: {diffs}")
+            else:
+                print(f"\n  Zone config: no changes")
+
+
+def _write_chunked_names(panel, name_type, saved_names, info):
+    """Write name table in 64-byte chunks (4 names of 16 bytes each)."""
+    addr_map = {
+        'zone': models.ZONE_NAME_ADDR,
+        'partition': models.PART_NAME_ADDR,
+        'code': models.CODE_NAME_ADDR,
+    }
+    addrs = addr_map[name_type][panel.family]
+    max_count = info['zones'] if name_type == 'zone' else (
+        info['partitions'] if name_type == 'partition' else info['codes']
+    )
+
+    name_map = {n['number']: n['name'] for n in saved_names}
+    success = 0
+    fail = 0
+
+    idx = 0
+    for addr in addrs:
+        if idx >= max_count:
+            break
+        chunk = bytearray()
+        chunk_count = 0
+        for n in range(4):
+            if idx >= max_count:
+                break
+            name = name_map.get(idx + 1, '')
+            name_bytes = name.encode('ascii', errors='replace')[:16]
+            name_bytes = name_bytes.ljust(16, b'\x00')
+            chunk.extend(name_bytes)
+            chunk_count += 1
+            idx += 1
+
+        if chunk:
+            ok = panel.write_register(addr, bytes(chunk), verify=True)
+            if ok:
+                success += chunk_count
+            else:
+                fail += chunk_count
+                print(f"    FAIL: write at 0x{addr:04X}")
+
+    return success, fail
+
+
+def _apply_names(panel, saved_config, info):
+    """Write zone/partition/code names from saved config."""
+    print(f"\n--- Writing names ---")
+    for name_type, label in [('zone_names', 'Zone'), ('partition_names', 'Partition'), ('code_names', 'Code')]:
+        saved = saved_config.get(name_type)
+        if saved is None:
+            print(f"  {label} names: not in backup, skipping")
+            continue
+        print(f"  Writing {label} names ({len(saved)} entries)...")
+        ok, fail = _write_chunked_names(panel, name_type.replace('_names', ''), saved, info)
+        print(f"  {label} names: {ok} OK, {fail} FAIL")
+
+
+def _apply_timers(panel, saved_config, info):
+    """Write partition timers from saved config."""
+    saved_timers = saved_config.get('timers')
+    if not saved_timers:
+        print("\n--- Timers: not in backup, skipping ---")
+        return
+
+    print(f"\n--- Writing timers ---")
+    is_kyo8 = panel.family == 'kyo8'
+    parts = saved_timers.get('partitions', [])
+
+    if is_kyo8:
+        num_parts = info['partitions']
+        data = bytearray(32)
+        for p in parts:
+            i = p['number'] - 1
+            if i < num_parts:
+                data[i] = p['exit_delay'] & 0xFF
+                data[4 + i] = p['entry_delay'] & 0xFF
+        siren_offset = 0x00FA - 0x00DC
+        if siren_offset < len(data) and saved_timers.get('siren_global') is not None:
+            data[siren_offset] = saved_timers['siren_global'] & 0xFF
+        ok = panel.write_register(0x00DC, bytes(data), verify=True)
+    else:
+        data = bytearray(27)
+        for p in parts:
+            i = p['number'] - 1
+            if i < 8:
+                data[i * 2] = p['entry_delay'] & 0xFF
+                data[i * 2 + 1] = p['exit_delay'] & 0xFF
+                data[16 + i] = p['siren'] & 0xFF
+        addr = models.TIMER_ADDR[panel.family]
+        ok = panel.write_register(addr, bytes(data), verify=True)
+
+    print(f"  Timers: {'OK' if ok else 'FAIL'}")
+
+
+def _apply_codes(panel, saved_config, info):
+    """Write access codes (PINs) from saved config."""
+    saved_codes = saved_config.get('access_codes')
+    if not saved_codes:
+        print("\n--- Access codes: not in backup, skipping ---")
+        return
+
+    print(f"\n--- Writing access codes ---")
+    print(f"  WARNING: This will overwrite ALL PINs on the panel!")
+
+    if panel.family == 'kyo8':
+        print("  KYO8 code format not yet supported for writing")
+        return
+
+    base_addr = models.CODE_ADDR[panel.family]
+    num_codes = info['codes']
+    code_map = {c['slot']: c for c in saved_codes}
+
+    all_data = bytearray()
+    for i in range(num_codes):
+        c = code_map.get(i + 1)
+        if c and 'raw_bytes' in c:
+            raw = c['raw_bytes']
+            all_data.extend(bytes(raw[:3]))
+        else:
+            all_data.extend(b'\xFF\xFF\xFF')
+
+    success = 0
+    fail = 0
+    offset = 0
+    while offset < len(all_data):
+        chunk_len = min(64, len(all_data) - offset)
+        chunk = all_data[offset:offset + chunk_len]
+        ok = panel.write_register(base_addr + offset, bytes(chunk), verify=True)
+        if ok:
+            success += chunk_len // 3
+        else:
+            fail += chunk_len // 3
+            print(f"    FAIL: write at 0x{base_addr + offset:04X}")
+        offset += chunk_len
+
+    print(f"  Access codes: {success} OK, {fail} FAIL")
+
+
+def _apply_zones(panel, saved_config, info):
+    """Write zone configuration from saved config."""
+    saved_zones = saved_config.get('zone_config')
+    if not saved_zones:
+        print("\n--- Zone config: not in backup, skipping ---")
+        return
+
+    print(f"\n--- Writing zone configuration ---")
+    print(f"  WARNING: This can disable security zones!")
+
+    base = models.ZONE_CONFIG_ADDR[panel.family]
+    num_zones = info['zones']
+
+    all_data = bytearray()
+    zone_map = {z['number']: z for z in saved_zones}
+    for i in range(num_zones):
+        z = zone_map.get(i + 1)
+        if z and 'raw_bytes' in z:
+            all_data.extend(bytes(z['raw_bytes'][:4]))
+        else:
+            all_data.extend(b'\x00\x00\x00\x00')
+
+    success = 0
+    fail = 0
+    offset = 0
+    while offset < len(all_data):
+        chunk_len = min(64, len(all_data) - offset)
+        chunk = all_data[offset:offset + chunk_len]
+        ok = panel.write_register(base + offset, bytes(chunk), verify=True)
+        if ok:
+            success += chunk_len // 4
+        else:
+            fail += chunk_len // 4
+            print(f"    FAIL: write at 0x{base + offset:04X}")
+        offset += chunk_len
+
+    print(f"  Zone config: {success} OK, {fail} FAIL")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description='Bentel KYO Serial Communication Tool',
@@ -318,6 +577,28 @@ def main():
     parser.add_argument('--no-mask', action='store_true',
                         help='Do NOT mask secret addresses in scan/codes')
 
+    config_grp = parser.add_argument_group('Configuration save/load')
+    config_grp.add_argument('--save-config', metavar='FILE',
+                            help='Save full panel configuration to JSON file')
+    config_grp.add_argument('--load-config', metavar='FILE',
+                            help='Load configuration from JSON file (dry-run by default)')
+    config_grp.add_argument('--write-names', action='store_true',
+                            help='With --load-config: write zone/partition/code names (safe)')
+    config_grp.add_argument('--write-timers', action='store_true',
+                            help='With --load-config: write partition timers (low risk)')
+    config_grp.add_argument('--write-codes', action='store_true',
+                            help='With --load-config: write access codes/PINs (medium risk)')
+    config_grp.add_argument('--write-zones', action='store_true',
+                            help='With --load-config: write zone configuration (HIGH risk)')
+    config_grp.add_argument('--include-esn', action='store_true',
+                            help='With --save-config: include wireless zone ESN (slow)')
+    config_grp.add_argument('--include-raw', action='store_true',
+                            help='With --save-config: include raw memory dump')
+    config_grp.add_argument('--confirm', action='store_true',
+                            help='Required for --write-codes')
+    config_grp.add_argument('--i-know-what-im-doing', action='store_true',
+                            help='Required for --write-zones')
+
     write_grp = parser.add_argument_group('Write commands (use with care!)')
     write_grp.add_argument('--arm', type=str, metavar='PARTITIONS',
                            help='Arm partitions totally (e.g. "1,2,3")')
@@ -339,6 +620,7 @@ def main():
 
     args = parser.parse_args()
 
+    has_config = args.save_config or args.load_config
     has_read = any([args.info, args.status, args.codes, args.names, args.zones,
                      args.timers, args.esn, args.events is not None, args.scan,
                      args.partition_flags, args.bnet, args.output_status,
@@ -347,7 +629,7 @@ def main():
                      args.reset_alarms, args.output_on, args.output_off,
                      args.output_pulse, args.sync_time, args.bypass,
                      args.unbypass, args.session_reset])
-    if not has_read and not has_write:
+    if not has_read and not has_write and not has_config:
         args.info = True
 
     panel = KyoPanel(args.port, verbose=args.verbose)
@@ -360,6 +642,90 @@ def main():
         if info is None:
             print("\nFailed to detect panel. Try with -v for debug output.")
             return 1
+
+        # ---- CONFIG SAVE ----
+        if args.save_config:
+            def _save_progress(name, current, total):
+                print(f"  [{current}/{total}] Reading {name}...")
+
+            print(f"\n=== Saving Configuration ===")
+            print(f"Panel: {info['model']} ({info['firmware']})")
+            config = panel.save_config(
+                include_esn=args.include_esn,
+                include_raw=args.include_raw,
+                progress_cb=_save_progress,
+            )
+            if config is None:
+                print("ERROR: Failed to read panel configuration")
+                return 1
+
+            digest = panel.save_config_to_file(config, args.save_config)
+            file_size = os.path.getsize(args.save_config)
+
+            print(f"\nConfiguration saved to: {args.save_config}")
+            print(f"File size: {file_size:,} bytes")
+            print(f"SHA-256: {digest}")
+
+            has_codes = bool(config.get('config', {}).get('access_codes'))
+            if has_codes:
+                print(f"\nWARNING: File contains access codes (PINs) in cleartext.")
+                print(f"         Protect with restrictive permissions or encryption.")
+                try:
+                    os.chmod(args.save_config, 0o600)
+                    print(f"         File permissions set to 600 (owner read/write only).")
+                except OSError:
+                    pass
+
+        # ---- CONFIG LOAD ----
+        if args.load_config:
+            print(f"\n=== Loading Configuration ===")
+            try:
+                config, file_warnings = panel.load_config_from_file(args.load_config)
+            except ValueError as e:
+                print(f"ERROR: {e}")
+                return 1
+
+            for w in file_warnings:
+                print(f"  WARNING: {w}")
+
+            ok, compat_warnings = panel.validate_config_for_load(config)
+            for w in compat_warnings:
+                print(f"  WARNING: {w}")
+            if not ok:
+                print(f"ERROR: Configuration not compatible with this panel")
+                for w in compat_warnings:
+                    print(f"  {w}")
+                return 1
+
+            saved_meta = config['meta']['panel']
+            print(f"Backup from: {saved_meta['model']} ({saved_meta.get('firmware', '?')})")
+            print(f"Timestamp:   {config['meta']['timestamp']}")
+            print(f"Panel now:   {info['model']} ({info['firmware']})")
+
+            has_any_write = args.write_names or args.write_timers or args.write_codes or args.write_zones
+
+            if args.write_codes and not args.confirm:
+                print("\nERROR: --write-codes requires --confirm (PINs will be overwritten)")
+                return 1
+            if args.write_zones and not args.i_know_what_im_doing:
+                print("\nERROR: --write-zones requires --i-know-what-im-doing")
+                return 1
+
+            saved_config = config.get('config', {})
+
+            if not has_any_write:
+                print("\nDry-run mode (no --write-* flags). Showing diff:")
+                _show_config_diff(panel, saved_config, info)
+                print("\nTo apply changes, add one or more: --write-names, --write-timers, --write-codes, --write-zones")
+            else:
+                if args.write_names:
+                    _apply_names(panel, saved_config, info)
+                if args.write_timers:
+                    _apply_timers(panel, saved_config, info)
+                if args.write_codes:
+                    _apply_codes(panel, saved_config, info)
+                if args.write_zones:
+                    _apply_zones(panel, saved_config, info)
 
         if args.info or args.all:
             print(f"\n=== Panel Detection ===")

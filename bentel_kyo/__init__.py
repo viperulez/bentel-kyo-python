@@ -45,7 +45,7 @@ from .firmware import (
     FIRMWARE_FLASH_SIZE, FLASH_BASE,
 )
 
-__version__ = '2.2.0'
+__version__ = '2.3.0'
 __all__ = [
     'KyoPanel',
     'BgsmModule',
