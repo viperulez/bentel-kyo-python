@@ -3,8 +3,8 @@
 Python library and CLI tools for Bentel KYO alarm panels over RS-232 serial.
 
 Supports reading panel status, zones, events, access codes, firmware version,
-and performing full firmware upgrades — all from the command line or your own
-Python scripts.
+performing full firmware upgrades, and direct communication with BGSM-G GSM
+modules — all from the command line or your own Python scripts.
 
 ## Supported panels
 
@@ -72,6 +72,10 @@ kyo-serial /dev/ttyUSB0 --bnet            # BNet device status (F007)
 kyo-serial /dev/ttyUSB0 --output-status   # Output activity (F008)
 kyo-serial /dev/ttyUSB0 --fw-config       # Firmware config block (F009)
 
+# BGSM CID registers (GSM communicator event reporting)
+kyo-serial /dev/ttyUSB0 --bgsm-cid        # Primary block (0x0130)
+kyo-serial /dev/ttyUSB0 --bgsm-cid-alt    # Alternate block (0x0140, dual-BGSM)
+
 # Memory scan (advanced)
 kyo-serial /dev/ttyUSB0 --scan
 
@@ -116,6 +120,31 @@ kyo-firmware-upgrade --firmware firmware/kyo32_firmware_v2.13.bin --validate
 
 # Skip confirmation prompt
 kyo-firmware-upgrade --port /dev/ttyUSB0 --firmware firmware/kyo32_firmware_v2.13.bin --yes
+```
+
+### kyo-bgsm
+
+Communicate directly with a BGSM-G GSM module via AT commands over a separate
+RS-232 connection (9600 baud, 8E1, DTR asserted).
+
+```bash
+# Module identification (manufacturer, model, IMEI, SIM ICCID)
+kyo-bgsm /dev/ttyUSB1 --identify
+
+# Read phonebook
+kyo-bgsm /dev/ttyUSB1 --phonebook
+
+# List SMS messages
+kyo-bgsm /dev/ttyUSB1 --sms-list
+
+# Current network operator
+kyo-bgsm /dev/ttyUSB1 --operator
+
+# Send raw AT command
+kyo-bgsm /dev/ttyUSB1 --at "AT+CSQ"
+
+# Verbose mode (show TX/RX data)
+kyo-bgsm /dev/ttyUSB1 --identify -v
 ```
 
 ## Library usage
@@ -172,6 +201,37 @@ with open('kyo32_firmware_v2.13.bin', 'wb') as f:
     f.write(firmware)
 ```
 
+### BGSM-G module communication
+
+```python
+from bentel_kyo import BgsmModule
+
+with BgsmModule('/dev/ttyUSB1') as bgsm:
+    info = bgsm.identify()
+    print(f"IMEI: {info['imei']}, Operator: {info['operator']}")
+
+    entries = bgsm.read_phonebook()
+    for e in entries:
+        print(f"  #{e['index']}: {e['number']} [{e['name']}]")
+
+    messages = bgsm.list_sms()
+    for m in messages:
+        print(f"  SMS #{m['index']}: {m['text']}")
+```
+
+### Reading BGSM CID registers via panel
+
+```python
+from bentel_kyo import KyoPanel
+
+with KyoPanel('/dev/ttyUSB0') as panel:
+    panel.detect_model()
+    cid = panel.read_bgsm_cid()           # primary block at 0x0130
+    cid_alt = panel.read_bgsm_cid(alternate=True)  # alternate at 0x0140
+    if cid:
+        print(f"BGSM CID: {cid['hex']}")
+```
+
 ## Included firmware
 
 The `firmware/` directory contains firmware binaries extracted from the official
@@ -212,15 +272,38 @@ runs from external NOR flash; the bootloader occupies 0x0000–0x1FFF).
 | `exclude_zone(n)` / `include_zone(n)` | Bypass/restore a zone |
 | `activate_output(n)` / `deactivate_output(n)` | Control outputs |
 | `pulse_output(n, ms)` | Pulse an output for N milliseconds |
+| `read_bgsm_cid(alternate)` | Read BGSM CID registers (0x0130 or 0x0140) |
 | `session_reset()` | Reset monitoring session (sub-cmd 0x0D) |
 | `firmware_upgrader(progress_cb)` | Create a FirmwareUpgrader from this connection |
+
+## BgsmModule API reference
+
+| Method | Description |
+|--------|-------------|
+| `connect()` | Open serial connection (9600 8E1, DTR) |
+| `close()` | Close serial connection |
+| `identify()` | Full module ID (manufacturer, model, revision, IMEI, SIM, operator) |
+| `get_manufacturer()` | Manufacturer string (AT+CGMI) |
+| `get_model()` | Model string (AT+CGMM) |
+| `get_revision()` | Firmware revision (AT+GMR) |
+| `get_imei()` | IMEI number (AT+CGSN) |
+| `get_sim_iccid()` | SIM ICCID via restricted SIM access |
+| `get_operator()` | Current network operator (AT+COPS?) |
+| `read_phonebook(store, max_entries)` | Read phonebook entries |
+| `write_phonebook(index, number, name)` | Write a phonebook entry |
+| `list_sms()` | List all SMS messages |
+| `delete_sms(index)` | Delete SMS by index |
+| `delete_all_sms()` | Delete all SMS messages |
+| `close_ip()` | Close GPRS/IP connections (SiWi/Motorola extensions) |
+| `set_clock(dt)` | Sync module clock |
 
 ## Serial protocol
 
 The KYO panels use a simple framed protocol over RS-232.
 See [docs/PROTOCOL.md](docs/PROTOCOL.md) for the complete protocol reference
 including read sub-registers, 17 write sub-commands, 3400+ event codes
-(full event table from KYO320 installation manual), and EEPROM layout.
+(full event table from KYO320 installation manual), EEPROM layout, and
+the BGSM-G module section (CID registers, AT commands, SMS remote control).
 
 **Read frame** (host → panel):
 ```
