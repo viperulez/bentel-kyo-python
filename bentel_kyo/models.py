@@ -302,7 +302,8 @@ EXTENDED_NAME_ADDRS = [0x2711, 0x2751, 0x2791, 0x2AF9]
 # Sources: Kyo_Unit.exe decompilation (142 Delphi field names),
 #          KYO32 firmware disassembly (479 semantic functions),
 #          espkyogate community code (2142 lines),
-#          KYO320 installation manual v3.0
+#          KYO320 installation manual v3.0,
+#          Paradox DB schemas (29 tables, 16 confirmed + 26 new names)
 #
 # Confidence:
 #   3+ sources agree = field is verified
@@ -355,7 +356,7 @@ FULL_CONFIG_FIELDS = {
         (3,  1, 'area_2_tempo_ingresso',      'seconds'),   # 0x0026 → SetText(0x36C)
         (4,  1, 'area_2_tempo_uscita',        'seconds'),   # 0x0027 → SetText(0x370)
         (5,  1, 'area_2_tempo_ultima_uscita', 'seconds'),   # 0x0028 → SetText(0x374)
-        (6,  1, 'area_timer_0029',            'seconds'),   # 0x0029 → SetText(0x378)
+        (6,  1, 'timeout_dopo_evento',         'seconds'),   # 0x0029 → SetText(0x378) — DB: TimeOutAfterEA
         # 0x002A-0x0031: areas 3+ timers (form loads dynamically)
         (7,  8, 'area_timers_002A_0031',      'raw'),       # 0x002A-0x0031
         # Area attributes: signals, code, timer overrides
@@ -629,6 +630,128 @@ FULL_CONFIG_FIELDS = {
     ],
 }
 
+# ── Bitfield definitions for option bytes ─────────────────────────────
+#
+# Sources:
+#   KYO320 installation manual v3.0 (p47-48, p76-78)
+#   Kyo_Unit.exe frmOpzioni form analysis
+#   Kyo_Unit.exe checkbox control names (chSabSys, chNegligenza, etc.)
+#
+# NOTE: bit positions within each byte are NOT yet verified from live
+# hardware or captured serial dumps. The Kyo_Unit Delphi app loads the
+# option→bit mapping from a runtime data table, not from static form
+# resources. The option NAMES below are confirmed from the manual.
+# Bit assignments should be verified with a --save-full-config dump
+# from a panel with known option states.
+#
+# Structure: field_name → list of option names from manual.
+# Index = bit position (bit 0 = LSB), confirmed once verified on hardware.
+
+BITFIELD_OPTION_NAMES = {
+    # Manual p76-78: ~25 binary options across system option bytes
+    # The 3 system option bytes (0x0010, 0x0014, 0x0018) hold 24 bits total
+    'opzioni_byte_a': [  # 0x0010 — 8 bits
+        'Disabilita reset memorie sabotaggio con codice utente',
+        'Zone in Test anche ad Area disinserita',
+        'Abilita timeout attivazione test dinamico batteria',
+        'Disabilita reset memorie allarme con codice installatore',
+        'Disabilita spie Lettore con Chiave assente',
+        'Escludi anche sabotaggio zona',
+        'Disabilita inserimento su problemi batteria',
+        'Codice installatore bloccato',
+    ],
+    'opzioni_byte_b': [  # 0x0014 — 8 bits
+        'Disabilita inserimento con Aree in allarme',
+        'Abilita aggiornamento automatico ora legale/solare',
+        'Guida vocale per comandi via telefono',
+        'Visualizza zone aperte su tastiere',
+        'Visualizza zone campanello su tastiere (tempo reale)',
+        'Visualizza zone campanello su tastiere (memoria)',
+        'Disabilita evento chiave falsa',
+        'Disabilita inserimento scomparsa ricevitore via radio',
+    ],
+    'opzioni_byte_c': [  # 0x0018 — 8 bits
+        'Disabilita inserimento su problemi zone wireless',
+        'Abilita registrazione Continua',
+        'Gerarchia Codici',
+        'Genera sabotaggio su scomparsa Tastiera',
+        'Genera sabotaggio su scomparsa Expander-IN',
+        'opzione_c_bit5',  # unconfirmed from manual
+        'opzione_c_bit6',
+        'opzione_c_bit7',
+    ],
+
+    # Manual p47-48: per-area signal/attribute checkboxes
+    'segnali_a': [  # 0x0032 — per-area signal flags byte A
+        'Segnala Preavviso',
+        'Timer associato per inserimento',
+        'Timer associato per disinserimento',
+        'Conferma allarme',
+        'Disinserimento con memorie di allarme',
+        'Messaggio vocale per area inserita',
+        'Messaggio vocale per area disinserita',
+        'Autoreset su Inserimento',
+    ],
+    'segnali_b': [  # 0x0033 — per-area signal flags byte B
+        'segnali_b_bit0',
+        'segnali_b_bit1',
+        'segnali_b_bit2',
+        'segnali_b_bit3',
+        'segnali_b_bit4',
+        'segnali_b_bit5',
+        'segnali_b_bit6',
+        'segnali_b_bit7',
+    ],
+
+    # Options grid (0x041D, 0x041E, 0x0420) — displayed in config grid
+    'opzioni_a': [  # 0x041D — Grid(row=0)
+        'opzioni_a_bit0',
+        'opzioni_a_bit1',
+        'opzioni_a_bit2',
+        'opzioni_a_bit3',
+        'opzioni_a_bit4',
+        'opzioni_a_bit5',
+        'opzioni_a_bit6',
+        'opzioni_a_bit7',
+    ],
+    'opzioni_b': [  # 0x041E — Grid(row=1)
+        'opzioni_b_bit0',
+        'opzioni_b_bit1',
+        'opzioni_b_bit2',
+        'opzioni_b_bit3',
+        'opzioni_b_bit4',
+        'opzioni_b_bit5',
+        'opzioni_b_bit6',
+        'opzioni_b_bit7',
+    ],
+    'opzioni_grid3': [  # 0x0420 — Grid(row=3)
+        'opzioni_grid3_bit0',
+        'opzioni_grid3_bit1',
+        'opzioni_grid3_bit2',
+        'opzioni_grid3_bit3',
+        'opzioni_grid3_bit4',
+        'opzioni_grid3_bit5',
+        'opzioni_grid3_bit6',
+        'opzioni_grid3_bit7',
+    ],
+}
+
+
+def expand_bitfield(field_name, value):
+    """Expand a bitfield byte into individual named flags.
+
+    Args:
+        field_name: name of the bitfield field (key in BITFIELD_OPTION_NAMES)
+        value: integer byte value (0-255)
+
+    Returns:
+        dict of option_name → bool, or None if no definitions exist.
+    """
+    names = BITFIELD_OPTION_NAMES.get(field_name)
+    if not names:
+        return None
+    return {names[i]: bool(value & (1 << i)) for i in range(min(8, len(names)))}
+
 
 def parse_config_block(category, data):
     """Parse raw config block bytes into named fields.
@@ -639,7 +762,8 @@ def parse_config_block(category, data):
 
     Returns:
         dict of field_name → value. u8/seconds/minutes → int,
-        bitfield → int, raw → list of ints, bcd4 → string.
+        bitfield → int (with '_bits' sub-dict if definitions exist),
+        raw → list of ints, bcd4 → string.
         Returns None if category has no field definitions.
     """
     fields = FULL_CONFIG_FIELDS.get(category)
@@ -652,6 +776,10 @@ def parse_config_block(category, data):
             break
         if size == 1:
             result[name] = data[offset]
+            if ftype == 'bitfield':
+                bits = expand_bitfield(name, data[offset])
+                if bits is not None:
+                    result[name + '_bits'] = bits
         elif ftype == 'raw':
             result[name] = list(data[offset:offset + size])
         elif ftype == 'u16be':

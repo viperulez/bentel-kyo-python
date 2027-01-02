@@ -39,7 +39,8 @@ from .models import (
     EVENT_TYPES, EVENT_TYPES_KYO32, EVENT_TYPES_KYO8,
     BGSM_CID_ADDR, BGSM_CID_ALT_ADDR, BGSM_CID_BLOCK_SIZE,
     FULL_CONFIG_BLOCKS, EXTENDED_NAME_ADDRS,
-    FULL_CONFIG_FIELDS, parse_config_block, parse_all_config_blocks,
+    FULL_CONFIG_FIELDS, BITFIELD_OPTION_NAMES,
+    expand_bitfield, parse_config_block, parse_all_config_blocks,
 )
 from .firmware import (
     FirmwareUpgrader, extract_firmware_from_rfh,
@@ -64,6 +65,8 @@ __all__ = [
     'FULL_CONFIG_BLOCKS',
     'EXTENDED_NAME_ADDRS',
     'FULL_CONFIG_FIELDS',
+    'BITFIELD_OPTION_NAMES',
+    'expand_bitfield',
     'parse_config_block',
     'parse_all_config_blocks',
 ]

@@ -979,3 +979,63 @@ class TestFieldOffsetConsistency:
                 covered_bytes += size
         coverage = covered_bytes / total_bytes
         assert coverage > 0.80, f"Field coverage only {coverage:.1%}"
+
+
+class TestBitfieldDefinitions:
+    """Tests for BITFIELD_OPTION_NAMES and expand_bitfield."""
+
+    def test_all_bitfield_fields_have_definitions(self):
+        """Every field typed as 'bitfield' in FULL_CONFIG_FIELDS has an entry."""
+        for category, fields in models.FULL_CONFIG_FIELDS.items():
+            for _off, _sz, name, ftype in fields:
+                if ftype == 'bitfield':
+                    assert name in models.BITFIELD_OPTION_NAMES, \
+                        f"bitfield '{name}' in '{category}' has no BITFIELD_OPTION_NAMES entry"
+
+    def test_each_bitfield_has_8_names(self):
+        """Each bitfield entry has exactly 8 option names (one per bit)."""
+        for field_name, names in models.BITFIELD_OPTION_NAMES.items():
+            assert len(names) == 8, \
+                f"'{field_name}' has {len(names)} names, expected 8"
+
+    def test_expand_bitfield_all_zeros(self):
+        """All bits off → all flags False."""
+        bits = models.expand_bitfield('opzioni_byte_a', 0x00)
+        assert bits is not None
+        assert all(v is False for v in bits.values())
+
+    def test_expand_bitfield_all_ones(self):
+        """All bits on → all flags True."""
+        bits = models.expand_bitfield('opzioni_byte_a', 0xFF)
+        assert bits is not None
+        assert all(v is True for v in bits.values())
+
+    def test_expand_bitfield_single_bit(self):
+        """Bit 0 set → only first option True."""
+        bits = models.expand_bitfield('opzioni_byte_a', 0x01)
+        names = models.BITFIELD_OPTION_NAMES['opzioni_byte_a']
+        assert bits[names[0]] is True
+        assert bits[names[1]] is False
+
+    def test_expand_bitfield_unknown_returns_none(self):
+        """Unknown field returns None."""
+        assert models.expand_bitfield('nonexistent', 0xFF) is None
+
+    def test_parse_expands_bitfields(self):
+        """parse_config_block adds _bits sub-dict for bitfield fields."""
+        data = [0] * 21
+        data[4] = 0b00000101  # opzioni_byte_a: bits 0,2 set
+        result = models.parse_config_block('system_options', data)
+        assert 'opzioni_byte_a_bits' in result
+        bits = result['opzioni_byte_a_bits']
+        names = models.BITFIELD_OPTION_NAMES['opzioni_byte_a']
+        assert bits[names[0]] is True   # bit 0
+        assert bits[names[1]] is False  # bit 1
+        assert bits[names[2]] is True   # bit 2
+
+    def test_segnali_a_names_from_manual(self):
+        """Segnali_A names match manual p47-48 area attributes."""
+        names = models.BITFIELD_OPTION_NAMES['segnali_a']
+        assert 'Segnala Preavviso' in names
+        assert 'Conferma allarme' in names
+        assert 'Autoreset su Inserimento' in names
