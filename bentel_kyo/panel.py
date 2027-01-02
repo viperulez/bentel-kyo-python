@@ -1126,6 +1126,29 @@ class KyoPanel:
             extended['extended_names'] = ext_names
 
         result['extended'] = extended
+        result['parsed'] = models.parse_all_config_blocks(extended)
+        return result
+
+    @staticmethod
+    def parse_extended_config(config_dict):
+        """Parse raw extended config blocks into structured named fields.
+
+        Takes the dict returned by read_full_config() and replaces the raw
+        byte arrays in 'extended' with parsed field dicts.
+
+        Args:
+            config_dict: dict from read_full_config()
+
+        Returns:
+            New dict (shallow copy) with 'parsed' section added alongside
+            'extended'. Original raw data is preserved unchanged.
+            Returns None if config_dict has no 'extended' section.
+        """
+        extended = config_dict.get('extended')
+        if not extended:
+            return None
+        result = dict(config_dict)
+        result['parsed'] = models.parse_all_config_blocks(extended)
         return result
 
     @staticmethod

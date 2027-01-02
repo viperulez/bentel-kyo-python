@@ -683,3 +683,299 @@ class TestReadFullConfig:
         assert block['length'] == 21
         assert isinstance(block['data'], list)
         assert len(block['data']) == 21
+
+
+# ---- Field Parsing Tests ----
+
+class TestFullConfigFields:
+    """Tests for FULL_CONFIG_FIELDS definitions and parse functions."""
+
+    def test_all_blocks_have_fields(self):
+        """Every FULL_CONFIG_BLOCKS category has field definitions."""
+        for _addr, _len, category, _fam in models.FULL_CONFIG_BLOCKS:
+            assert category in models.FULL_CONFIG_FIELDS, \
+                f"Category '{category}' missing from FULL_CONFIG_FIELDS"
+
+    def test_field_offsets_within_block(self):
+        """Field offsets must not exceed block length."""
+        block_lens = {cat: length for _, length, cat, _ in models.FULL_CONFIG_BLOCKS}
+        for category, fields in models.FULL_CONFIG_FIELDS.items():
+            block_len = block_lens.get(category)
+            if block_len is None:
+                continue
+            for offset, size, name, ftype in fields:
+                assert offset + size <= block_len, \
+                    f"{category}.{name}: offset {offset}+size {size} > block_len {block_len}"
+
+    def test_no_field_overlaps(self):
+        """Fields within a block must not overlap."""
+        for category, fields in models.FULL_CONFIG_FIELDS.items():
+            used = set()
+            for offset, size, name, ftype in fields:
+                for i in range(offset, offset + size):
+                    assert i not in used, \
+                        f"{category}.{name}: byte {i} overlaps with another field"
+                    used.add(i)
+
+    def test_field_names_unique_per_block(self):
+        """Field names must be unique within each block."""
+        for category, fields in models.FULL_CONFIG_FIELDS.items():
+            names = [f[2] for f in fields]
+            assert len(names) == len(set(names)), \
+                f"{category}: duplicate field names: {[n for n in names if names.count(n) > 1]}"
+
+    def test_valid_field_types(self):
+        """All field types must be from the allowed set."""
+        valid = {'u8', 'u16be', 'bitfield', 'bcd4', 'raw', 'seconds', 'minutes'}
+        for category, fields in models.FULL_CONFIG_FIELDS.items():
+            for offset, size, name, ftype in fields:
+                assert ftype in valid, \
+                    f"{category}.{name}: invalid type '{ftype}'"
+
+    def test_complete_block_coverage(self):
+        """Fields should cover at least 50% of each block's bytes."""
+        block_lens = {cat: length for _, length, cat, _ in models.FULL_CONFIG_BLOCKS}
+        for category, fields in models.FULL_CONFIG_FIELDS.items():
+            block_len = block_lens.get(category)
+            if block_len is None:
+                continue
+            covered = sum(size for _, size, _, _ in fields)
+            pct = covered * 100 // block_len if block_len else 100
+            assert pct >= 50, \
+                f"{category}: only {pct}% coverage ({covered}/{block_len} bytes)"
+
+    def test_field_tuple_format(self):
+        """Each field must be a 4-tuple."""
+        for category, fields in models.FULL_CONFIG_FIELDS.items():
+            for field in fields:
+                assert len(field) == 4, \
+                    f"{category}: field {field} is not a 4-tuple"
+
+    def test_25_categories_defined(self):
+        """All 25 FULL_CONFIG_BLOCKS categories must have definitions."""
+        assert len(models.FULL_CONFIG_FIELDS) == 25
+
+
+class TestParseConfigBlock:
+    """Tests for parse_config_block function."""
+
+    def test_parse_telephone_block(self):
+        """Telephone block parses into 4 named fields."""
+        data = [5, 30, 1, 0]
+        result = models.parse_config_block('telephone', data)
+        assert result is not None
+        assert result['num_squilli'] == 5
+        assert result['ritardo_prima_telefonata'] == 30
+        assert result['controllo_linea_telefonica'] == 1
+        assert result['parametri_telefonici'] == 0
+
+    def test_parse_options_grid(self):
+        """Options grid parses Opzioni_A, Opzioni_B."""
+        data = [0xFF, 0x0F, 0x00, 0xAA]
+        result = models.parse_config_block('options_grid', data)
+        assert result['opzioni_a'] == 0xFF
+        assert result['opzioni_b'] == 0x0F
+        assert result['opzioni_041F'] == 0x00
+        assert result['opzioni_grid3'] == 0xAA
+
+    def test_parse_config_identity(self):
+        """Config identity parses CodiceCliente, SerialCli, TipoCentrale."""
+        data = [0] * 16
+        data[13] = 14    # codice_cliente (offset 13 = addr 0x0452)
+        data[14] = 42    # serial_cli (offset 14 = addr 0x0453)
+        data[15] = 0x18  # tipo_centrale (offset 15 = addr 0x0454)
+        result = models.parse_config_block('config_identity', data)
+        assert result['codice_cliente'] == 14
+        assert result['serial_cli'] == 42
+        assert result['tipo_centrale'] == 0x18
+
+    def test_parse_area_config_timers(self):
+        """Area config parses per-area entry/exit timers."""
+        data = [0] * 41
+        data[0] = 30   # area 1 ingresso
+        data[1] = 45   # area 1 uscita
+        data[2] = 15   # area 1 ultima uscita
+        data[3] = 20   # area 2 ingresso
+        data[31] = 60  # timer conferma allarme
+        result = models.parse_config_block('area_config', data)
+        assert result['area_1_tempo_ingresso'] == 30
+        assert result['area_1_tempo_uscita'] == 45
+        assert result['area_1_tempo_ultima_uscita'] == 15
+        assert result['area_2_tempo_ingresso'] == 20
+        assert result['timer_conferma_allarme'] == 60
+
+    def test_parse_system_options_bitfields(self):
+        """System options parses main option bitfields."""
+        data = [0] * 21
+        data[4] = 0b10110101   # opzioni_byte_a
+        data[8] = 0b01001010   # opzioni_byte_b
+        data[12] = 0b11110000  # opzioni_byte_c
+        result = models.parse_config_block('system_options', data)
+        assert result['opzioni_byte_a'] == 0b10110101
+        assert result['opzioni_byte_b'] == 0b01001010
+        assert result['opzioni_byte_c'] == 0b11110000
+
+    def test_parse_unknown_category_returns_none(self):
+        """Unknown category returns None."""
+        result = models.parse_config_block('nonexistent', [1, 2, 3])
+        assert result is None
+
+    def test_parse_short_data_stops_gracefully(self):
+        """Short data stops parsing without error."""
+        data = [0x05, 0x1E]  # only 2 bytes for 4-byte telephone block
+        result = models.parse_config_block('telephone', data)
+        assert result['num_squilli'] == 5
+        assert result['ritardo_prima_telefonata'] == 30
+        assert 'controllo_linea_telefonica' not in result
+
+    def test_parse_raw_fields(self):
+        """Raw fields return list of ints."""
+        data = list(range(41))
+        result = models.parse_config_block('area_config', data)
+        assert isinstance(result['area_timers_002A_0031'], list)
+        assert len(result['area_timers_002A_0031']) == 8
+        assert isinstance(result['area_gap_0046_004A'], list)
+        assert len(result['area_gap_0046_004A']) == 5
+
+    def test_parse_partition_timers(self):
+        """Partition timers parse individual bytes."""
+        data = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110]
+        result = models.parse_config_block('partition_timers', data)
+        assert result['timer_partition_0168'] == 10
+        assert result['timer_partition_016F'] == 80
+        assert result['timer_partition_0172'] == 110
+
+
+class TestParseAllConfigBlocks:
+    """Tests for parse_all_config_blocks function."""
+
+    def test_parse_all_preserves_extended_names(self):
+        """Extended names are passed through unchanged."""
+        extended = {
+            'extended_names': [{'address': 0x2711, 'names': ['Test']}],
+            'telephone': {'address': 0x03EA, 'length': 4, 'data': [5, 30, 1, 0]},
+        }
+        result = models.parse_all_config_blocks(extended)
+        assert result['extended_names'] == extended['extended_names']
+
+    def test_parse_all_adds_fields_key(self):
+        """Parsed blocks get a 'fields' key with named values."""
+        extended = {
+            'telephone': {'address': 0x03EA, 'length': 4, 'data': [5, 30, 1, 0]},
+        }
+        result = models.parse_all_config_blocks(extended)
+        assert 'fields' in result['telephone']
+        assert result['telephone']['fields']['num_squilli'] == 5
+        assert result['telephone']['address'] == 0x03EA
+
+    def test_parse_all_handles_empty(self):
+        """Empty extended dict returns empty result."""
+        assert models.parse_all_config_blocks({}) == {}
+
+    def test_parse_all_multiple_blocks(self):
+        """Multiple blocks are all parsed."""
+        extended = {
+            'telephone': {'address': 0x03EA, 'length': 4, 'data': [5, 30, 1, 0]},
+            'options_grid': {'address': 0x041D, 'length': 4, 'data': [0xFF, 0x0F, 0, 0xAA]},
+            'config_identity': {'address': 0x0445, 'length': 16, 'data': [0]*16},
+        }
+        result = models.parse_all_config_blocks(extended)
+        assert len(result) == 3
+        assert result['telephone']['fields']['num_squilli'] == 5
+        assert result['options_grid']['fields']['opzioni_a'] == 0xFF
+
+
+class TestFieldOffsetConsistency:
+    """Verify that FULL_CONFIG_FIELDS offsets match FULL_CONFIG_BLOCKS ranges."""
+
+    def test_all_categories_have_field_definitions(self):
+        """Every category in FULL_CONFIG_BLOCKS has a field definition."""
+        for _addr, _len, category, _fam in models.FULL_CONFIG_BLOCKS:
+            assert category in models.FULL_CONFIG_FIELDS, \
+                f"Missing field definition for category '{category}'"
+
+    def test_offsets_within_block_bounds(self):
+        """All field offsets fit within their block's byte range."""
+        block_map = {cat: (addr, length)
+                     for addr, length, cat, _fam in models.FULL_CONFIG_BLOCKS}
+        for category, fields in models.FULL_CONFIG_FIELDS.items():
+            _addr, length = block_map[category]
+            for offset, size, name, _ftype in fields:
+                assert offset + size <= length, (
+                    f"{category}.{name}: offset {offset} + size {size} "
+                    f"exceeds block length {length}"
+                )
+
+    def test_no_field_overlap(self):
+        """No two fields in the same block occupy overlapping bytes."""
+        for category, fields in models.FULL_CONFIG_FIELDS.items():
+            used = set()
+            for offset, size, name, _ftype in fields:
+                for i in range(offset, offset + size):
+                    assert i not in used, (
+                        f"{category}.{name}: byte {i} already used"
+                    )
+                    used.add(i)
+
+    def test_config_identity_offsets_match_addresses(self):
+        """CodiceCliente=0x0452, SerialCli=0x0453, TipoCentrale=0x0454."""
+        block_start = 0x0445
+        fields = {name: off for off, _sz, name, _ft
+                  in models.FULL_CONFIG_FIELDS['config_identity']}
+        assert fields['codice_cliente'] == 0x0452 - block_start  # 13
+        assert fields['serial_cli'] == 0x0453 - block_start      # 14
+        assert fields['tipo_centrale'] == 0x0454 - block_start    # 15
+
+    def test_output_config_offsets_match_addresses(self):
+        """Output common registers 0x0499-0x049B at correct offsets."""
+        block_start = 0x0474
+        fields = {name: off for off, _sz, name, _ft
+                  in models.FULL_CONFIG_FIELDS['output_config']}
+        assert fields['output_common_0499'] == 0x0499 - block_start  # 37
+        assert fields['output_common_049A'] == 0x049A - block_start  # 38
+        assert fields['output_common_049B'] == 0x049B - block_start  # 39
+
+    def test_area_config_known_addresses(self):
+        """Area config known registers at correct offsets."""
+        block_start = 0x0023
+        fields = {name: off for off, _sz, name, _ft
+                  in models.FULL_CONFIG_FIELDS['area_config']}
+        assert fields['area_1_tempo_ingresso'] == 0x0023 - block_start  # 0
+        assert fields['segnali_a'] == 0x0032 - block_start              # 15
+        assert fields['codice_area_digit_1'] == 0x003A - block_start     # 23
+        assert fields['timer_conferma_allarme'] == 0x0042 - block_start # 31
+        assert fields['area_partition_option'] == 0x004B - block_start  # 40
+
+    def test_system_options_known_addresses(self):
+        """System option bitfields at correct offsets."""
+        block_start = 0x000C
+        fields = {name: off for off, _sz, name, _ft
+                  in models.FULL_CONFIG_FIELDS['system_options']}
+        assert fields['opzioni_byte_a'] == 0x0010 - block_start  # 4
+        assert fields['opzioni_byte_b'] == 0x0014 - block_start  # 8
+        assert fields['opzioni_byte_c'] == 0x0018 - block_start  # 12
+
+    def test_partition_timers_community_overlap(self):
+        """Partition timers 0x016F at offset 7 matches community code."""
+        block_start = 0x0168
+        fields = {name: off for off, _sz, name, _ft
+                  in models.FULL_CONFIG_FIELDS['partition_timers']}
+        assert fields['timer_partition_016F'] == 0x016F - block_start  # 7
+
+    def test_field_names_unique_per_category(self):
+        """All field names within each category are unique."""
+        for category, fields in models.FULL_CONFIG_FIELDS.items():
+            names = [name for _off, _sz, name, _ft in fields]
+            assert len(names) == len(set(names)), \
+                f"{category}: duplicate field names: {[n for n in names if names.count(n) > 1]}"
+
+    def test_total_field_coverage(self):
+        """At least 80% of block bytes are covered by field definitions."""
+        block_map = {cat: length for _addr, length, cat, _fam in models.FULL_CONFIG_BLOCKS}
+        total_bytes = sum(block_map.values())
+        covered_bytes = 0
+        for category, fields in models.FULL_CONFIG_FIELDS.items():
+            for _offset, size, _name, _ftype in fields:
+                covered_bytes += size
+        coverage = covered_bytes / total_bytes
+        assert coverage > 0.80, f"Field coverage only {coverage:.1%}"

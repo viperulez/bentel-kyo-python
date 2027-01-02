@@ -281,3 +281,412 @@ FULL_CONFIG_BLOCKS = [
 # 64-byte reads (4 × 16-byte CP437 names each), except 0x2AF9 (32 bytes).
 # Timer/event/output descriptions, separate from zone/partition/code names.
 EXTENDED_NAME_ADDRS = [0x2711, 0x2751, 0x2791, 0x2AF9]
+
+# ── Structured field definitions for FULL_CONFIG_BLOCKS ──────────────
+#
+# Each block category maps to a list of field tuples:
+#   (offset, size, name, field_type)
+#
+# offset: byte offset within the block (0-based)
+# size:   number of bytes (1 for u8, 2 for u16be, etc.)
+# name:   field name (snake_case, from Delphi names where available)
+# field_type: one of:
+#   'u8'        - unsigned byte (0–255)
+#   'u16be'     - unsigned 16-bit big-endian
+#   'bitfield'  - byte where individual bits have meaning
+#   'bcd4'      - 4-digit BCD code (1 byte per digit, read in order)
+#   'raw'       - unparsed bytes (size > 1)
+#   'seconds'   - u8 representing seconds
+#   'minutes'   - u8 representing minutes
+#
+# Sources: Kyo_Unit.exe decompilation (142 Delphi field names),
+#          KYO32 firmware disassembly (479 semantic functions),
+#          espkyogate community code (2142 lines),
+#          KYO320 installation manual v3.0
+#
+# Confidence:
+#   3+ sources agree = field is verified
+#   2  sources agree = high confidence
+#   1  source + logic = inferred (marked with comment)
+
+FULL_CONFIG_FIELDS = {
+
+    # ── system_options: 0x000C, 21 bytes ─────────────────────────────
+    # Global panel options, bitfields, and system flags.
+    # Kyo_Unit: FUN_0058e1a4, FUN_005997dc, FUN_0054d610
+    # Firmware: read by multiple option-check routines
+    'system_options': [
+        (0,  1, 'sys_reg_000C',       'u8'),        # 0x000C — system register
+        (1,  1, 'sys_reg_000D',       'u8'),        # 0x000D
+        (2,  1, 'radio_config_flag',  'u8'),        # 0x000E — radio config (§7,§23)
+        (3,  1, 'sys_reg_000F',       'u8'),        # 0x000F
+        (4,  1, 'opzioni_byte_a',     'bitfield'),  # 0x0010 — Opzioni_A (manual p76-78)
+        (5,  1, 'sys_reg_0011',       'u8'),        # 0x0011
+        (6,  1, 'sys_reg_0012',       'u8'),        # 0x0012
+        (7,  1, 'kyo32g_preamble',    'u8'),        # 0x0013 — KYO32G config preamble
+        (8,  1, 'opzioni_byte_b',     'bitfield'),  # 0x0014 — Opzioni_B (manual p76-78)
+        (9,  1, 'sys_reg_0015',       'u8'),        # 0x0015
+        (10, 1, 'sys_reg_0016',       'u8'),        # 0x0016
+        (11, 1, 'zone_area_linking',  'u8'),        # 0x0017 — zone/area linking
+        (12, 1, 'opzioni_byte_c',     'bitfield'),  # 0x0018 — Opzioni_C
+        (13, 1, 'sys_reg_0019',       'u8'),        # 0x0019
+        (14, 1, 'sys_reg_001A',       'u8'),        # 0x001A
+        (15, 1, 'sys_reg_001B',       'u8'),        # 0x001B
+        (16, 1, 'expansion_sys',      'u8'),        # 0x001C — expansion/system config
+        (17, 1, 'sys_reg_001D',       'u8'),        # 0x001D
+        (18, 1, 'sys_reg_001E',       'u8'),        # 0x001E
+        (19, 1, 'options_grid_1',     'u8'),        # 0x001F — options grid field 1
+        (20, 1, 'system_flag',        'u8'),        # 0x0020 — system option flag
+    ],
+
+    # ── area_config: 0x0023, 41 bytes ────────────────────────────────
+    # Per-area timers and attributes. KYO32 has 10 areas, each with
+    # entry/exit/final-exit timer. Then area signals and attributes.
+    # Kyo_Unit: FUN_0058e1a4 (SetText 0x304–0x340)
+    # Manual: "Aree" (p47-48), 3 timer bytes per area
+    # Community: espkyogate read_partition_config_ at 0x016F
+    'area_config': [
+        # Per-area timers (0x0023-0x0029): individually read by Kyo_Unit
+        # Only areas 1-2 have verified 3-byte timer groups.
+        # Manual p47: Tempo Ingresso, Tempo Uscita, Tempo Ultima Uscita
+        (0,  1, 'area_1_tempo_ingresso',      'seconds'),   # 0x0023
+        (1,  1, 'area_1_tempo_uscita',        'seconds'),   # 0x0024
+        (2,  1, 'area_1_tempo_ultima_uscita', 'seconds'),   # 0x0025
+        (3,  1, 'area_2_tempo_ingresso',      'seconds'),   # 0x0026 → SetText(0x36C)
+        (4,  1, 'area_2_tempo_uscita',        'seconds'),   # 0x0027 → SetText(0x370)
+        (5,  1, 'area_2_tempo_ultima_uscita', 'seconds'),   # 0x0028 → SetText(0x374)
+        (6,  1, 'area_timer_0029',            'seconds'),   # 0x0029 → SetText(0x378)
+        # 0x002A-0x0031: areas 3+ timers (form loads dynamically)
+        (7,  8, 'area_timers_002A_0031',      'raw'),       # 0x002A-0x0031
+        # Area attributes: signals, code, timer overrides
+        # Kyo_Unit: SetText offsets verified from FUN_0058e1a4 decompilation
+        (15, 1, 'segnali_a',                  'bitfield'),  # 0x0032 → SetText(0x31C)
+        (16, 1, 'segnali_b',                  'bitfield'),  # 0x0033 → SetText(0x320)
+        (17, 1, 'area_attr_0034',             'u8'),        # 0x0034 → SetText(0x324)
+        (18, 1, 'area_attr_0035',             'u8'),        # 0x0035 → SetText(0x328)
+        (19, 1, 'area_attr_0036',             'u8'),        # 0x0036 → SetText(0x32C)
+        (20, 1, 'area_attr_0037',             'u8'),        # 0x0037 → SetText(0x330)
+        (21, 1, 'area_attr_0038',             'u8'),        # 0x0038
+        (22, 1, 'area_attr_0039',             'u8'),        # 0x0039
+        (23, 1, 'codice_area_digit_1',        'u8'),        # 0x003A → SetText(0x37C) reverse
+        (24, 1, 'codice_area_digit_2',        'u8'),        # 0x003B
+        (25, 1, 'codice_area_digit_3',        'u8'),        # 0x003C
+        (26, 1, 'codice_area_digit_4',        'u8'),        # 0x003D — multi-fn callers
+        (27, 1, 'area_attr_003E',             'u8'),        # 0x003E → SetText(0x38C)
+        (28, 1, 'area_attr_003F',             'u8'),        # 0x003F
+        (29, 1, 'area_attr_0040',             'u8'),        # 0x0040
+        (30, 1, 'area_attr_0041',             'u8'),        # 0x0041
+        (31, 1, 'timer_conferma_allarme',     'minutes'),   # 0x0042 → SetText(0x334) 30-60min
+        (32, 1, 'timer_preavviso',            'minutes'),   # 0x0043 → SetText(0x33C)
+        (33, 1, 'timer_negligenza',           'minutes'),   # 0x0044 → SetText(0x390) 1-60000
+        (34, 1, 'area_option_0045',           'u8'),        # 0x0045 → SetText(0x394)
+        (35, 5, 'area_gap_0046_004A',         'raw'),       # 0x0046-0x004A
+        (40, 1, 'area_partition_option',      'u8'),        # 0x004B
+    ],
+
+    # ── misc_system: 0x0053, 1 byte ─────────────────────────────────
+    'misc_system': [
+        (0, 1, 'misc_0053', 'u8'),                          # 0x0053
+    ],
+
+    # ── radio_zone: 0x0058, 4 bytes ──────────────────────────────────
+    # Radio zone configuration.
+    # Kyo_Unit: FUN_005eba50 reads 0x0058-0x005B
+    'radio_zone': [
+        (0, 1, 'radio_zone_0058', 'u8'),
+        (1, 1, 'radio_zone_0059', 'u8'),
+        (2, 1, 'radio_zone_005A', 'u8'),
+        (3, 1, 'radio_zone_005B', 'u8'),
+    ],
+
+    # ── global_expansion: 0x0069, 26 bytes ───────────────────────────
+    # Global variables (0x0069-0x006B) + zone expansion config (0x0074-0x0082).
+    # Kyo_Unit: FUN_005a5dbc reads 0x0074-0x0082 (M-IN/OUT config)
+    'global_expansion': [
+        (0,  1, 'global_var_0069',   'u8'),        # DAT_00608dc4 — capability flag
+        (1,  1, 'global_var_006A',   'u8'),        # DAT_00608dc8 — capability flag
+        (2,  1, 'global_var_006B',   'u8'),        # DAT_00608dbc — capability flag
+        (3,  8, 'gap_006C_0073',     'raw'),       # 0x006C-0x0073
+        (11, 1, 'expansion_0074',    'u8'),        # expansion module config start
+        (12, 1, 'expansion_0075',    'u8'),
+        (13, 1, 'expansion_0076',    'u8'),
+        (14, 1, 'expansion_0077',    'u8'),
+        (15, 1, 'expansion_0078',    'u8'),        # cross-ref in KYO32 config
+        (16, 1, 'expansion_0079',    'u8'),        # cross-ref in KYO32 config
+        (17, 1, 'expansion_007A',    'u8'),
+        (18, 1, 'expansion_007B',    'u8'),
+        (19, 1, 'expansion_007C',    'u8'),
+        (20, 1, 'expansion_007D',    'u8'),
+        (21, 1, 'expansion_007E',    'u8'),
+        (22, 1, 'expansion_007F',    'u8'),
+        (23, 1, 'expansion_0080',    'u8'),
+        (24, 1, 'expansion_0081',    'u8'),
+        (25, 1, 'expansion_0082',    'u8'),
+    ],
+
+    # ── zone_advanced_1: 0x0090, 12 bytes ────────────────────────────
+    # Zone advanced config: Bilanciamento, Fasce Tensione, Sensibilità.
+    # Kyo_Unit: FUN_00591c38 — per-zone electrical parameters.
+    # Manual p40: balancing type, voltage thresholds, sensitivity.
+    'zone_advanced_1': [
+        (0,  12, 'zone_advanced_0090_009B', 'raw'),  # 12 bytes per-zone config
+    ],
+
+    # ── zone_advanced_2: 0x00A0, 11 bytes ────────────────────────────
+    # Zone advanced config continuation.
+    # Kyo_Unit: FUN_00591c38, FUN_00599ee0
+    'zone_advanced_2': [
+        (0,  11, 'zone_advanced_00A0_00AA', 'raw'),  # 11 bytes per-zone config
+    ],
+
+    # ── radio_wireless: 0x00B4, 9 bytes ──────────────────────────────
+    # Via Radio zone configuration.
+    # Kyo_Unit: FUN_005997dc, FUN_005eba50
+    # Manual p43-44: radio zone binding, supervision, ESN.
+    'radio_wireless': [
+        (0, 1, 'radio_wireless_00B4', 'u8'),
+        (1, 1, 'radio_wireless_00B5', 'u8'),
+        (2, 1, 'radio_wireless_00B6', 'u8'),
+        (3, 1, 'radio_wireless_00B7', 'u8'),
+        (4, 1, 'radio_wireless_00B8', 'u8'),
+        (5, 1, 'radio_wireless_00B9', 'u8'),
+        (6, 1, 'radio_wireless_00BA', 'u8'),  # inferred — gap in deep analysis
+        (7, 1, 'radio_option_00BB',   'u8'),  # FUN_005bb58c
+        (8, 1, 'expansion_radio_bridge', 'u8'),  # 0x00BC — FUN_005a5dbc
+    ],
+
+    # ── radio_system: 0x00D1, 2 bytes ────────────────────────────────
+    'radio_system': [
+        (0, 1, 'radio_system_00D1',  'u8'),  # radio/wireless — FUN_005eba50
+        (1, 1, 'system_config_00D2', 'u8'),  # read by both config functions
+    ],
+
+    # ── zone_attributes: 0x00DF, 27 bytes (KYO32/KYO32G/KYO8W) ─────
+    # Per-zone options/attributes bitfields for zones 1-32.
+    # Kyo_Unit: FUN_005b511c
+    # Manual p39: zone type, attributes (12+), balancing type
+    'zone_attributes': [
+        (0,  27, 'zone_attr_00DF_00F9', 'raw'),  # 27 bytes zone options
+    ],
+
+    # ── partition_timers: 0x0168, 11 bytes (KYO32/KYO32G/KYO8W) ─────
+    # Partition timer overrides (entry/exit per partition).
+    # Kyo_Unit: FUN_0058e1a4, SetText 0x3A8-0x408
+    # Community: read_partition_config_ at 0x016F (26 bytes)
+    # NOTE: this block covers 0x0168-0x0172. The community code reads
+    #       0x016F-0x0188 which OVERLAPS with this block at 0x016F-0x0172.
+    'partition_timers': [
+        (0,  1, 'timer_partition_0168', 'u8'),    # SetText(0x3A8)
+        (1,  1, 'timer_partition_0169', 'u8'),    # SetText(0x3B0)
+        (2,  1, 'timer_partition_016A', 'u8'),    # SetText(0x3B8)
+        (3,  1, 'timer_partition_016B', 'u8'),    # SetText(0x3C0)
+        (4,  1, 'timer_partition_016C', 'u8'),    # SetText(0x3C8)
+        (5,  1, 'timer_partition_016D', 'u8'),    # SetText(0x3D0)
+        (6,  1, 'timer_partition_016E', 'u8'),    # SetText(0x3E8)
+        # 0x016F-0x0172: overlap with community timer block
+        (7,  1, 'timer_partition_016F', 'u8'),    # SetText(0x3F0) — community: entry P1
+        (8,  1, 'timer_partition_0170', 'u8'),    # community: exit P1
+        (9,  1, 'timer_partition_0171', 'u8'),    # community: entry P2
+        (10, 1, 'timer_partition_0172', 'u8'),    # community: exit P2
+    ],
+
+    # ── code_config: 0x0189, 14 bytes (KYO32/KYO32G/KYO8W) ──────────
+    # Pre-code and code configuration options.
+    # Kyo_Unit: FUN_005b511c
+    'code_config': [
+        (0,  1, 'pre_code_0189',      'u8'),
+        (1,  1, 'pre_code_018A',      'u8'),
+        (2,  1, 'pre_code_018B',      'u8'),
+        (3,  1, 'pre_code_018C',      'u8'),
+        (4,  1, 'system_option_018D', 'u8'),  # SICURIT brand check after read
+        (5,  8, 'code_gap_018E_0195', 'raw'), # 0x018E-0x0195
+        (13, 1, 'code_config_0196',   'u8'),
+    ],
+
+    # ── brand_options: 0x01A6, 3 bytes (KYO32/KYO32G/KYO8W) ─────────
+    # Brand-specific options (only for non-SICURIT panels).
+    'brand_options': [
+        (0, 1, 'brand_option_01A6', 'u8'),  # only if NOT SICURIT
+        (1, 1, 'brand_option_01A7', 'u8'),
+        (2, 1, 'options_grid_01A8', 'u8'),  # Grid(row=4, col=0)
+    ],
+
+    # ── post_code_config: 0x01BD, 5 bytes (KYO32/KYO32G/KYO8W) ──────
+    'post_code_config': [
+        (0, 1, 'post_code_01BD', 'u8'),
+        (1, 1, 'post_code_01BE', 'u8'),
+        (2, 1, 'post_code_01BF', 'u8'),
+        (3, 1, 'post_code_01C0', 'u8'),     # inferred gap
+        (4, 1, 'brand_option_01C1', 'u8'),   # only if NOT SICURIT
+    ],
+
+    # ── kyo32g_extended: 0x01F5, 63 bytes (KYO32G only) ─────────────
+    # KYO32G extended memory. Sequential read 0x01F5-0x0233.
+    # Kyo_Unit: FUN_005bbb38 (download), FUN_005c00c0 (upload)
+    'kyo32g_extended': [
+        (0, 63, 'kyo32g_config_01F5_0233', 'raw'),  # 63 bytes KYO32G extended
+    ],
+
+    # ── telephone: 0x03EA, 4 bytes ───────────────────────────────────
+    # Telephone/communicator configuration.
+    # Kyo_Unit: FUN_0058e1a4, FUN_005b511c — SetText 0x348-0x358
+    # Manual p49-50: Squilli, Ritardo, Controllo Linea, Parametri
+    'telephone': [
+        (0, 1, 'num_squilli',                 'u8'),  # 0x03EA — SetText(0x358) ring count
+        (1, 1, 'ritardo_prima_telefonata',    'u8'),  # 0x03EB — SetText(0x350)
+        (2, 1, 'controllo_linea_telefonica',  'u8'),  # 0x03EC — SetText(0x34C)
+        (3, 1, 'parametri_telefonici',        'u8'),  # 0x03ED — SetText(0x348)
+    ],
+
+    # ── options_grid: 0x041D, 4 bytes ────────────────────────────────
+    # Global options grid displayed in Kyo_Unit "Opzioni" tab.
+    # Kyo_Unit: FUN_0058e1a4 — Grid(row=0..3, col=0)
+    # Delphi: Opzioni_A, Opzioni_B
+    'options_grid': [
+        (0, 1, 'opzioni_a',     'bitfield'),  # 0x041D — Grid(row=0)
+        (1, 1, 'opzioni_b',     'bitfield'),  # 0x041E — Grid(row=1) -- note: 0x41F not used
+        (2, 1, 'opzioni_041F',  'u8'),        # 0x041F — gap/unused
+        (3, 1, 'opzioni_grid3', 'bitfield'),  # 0x0420 — Grid(row=3)
+    ],
+
+    # ── hardware_version: 0x042E, 5 bytes ────────────────────────────
+    'hardware_version': [
+        (0, 5, 'hw_version_042E_0432', 'raw'),  # hardware version info
+    ],
+
+    # ── config_identity: 0x0445, 16 bytes ────────────────────────────
+    # Config option, panel identity, and validation registers.
+    # Kyo_Unit: FUN_0058e1a4, FUN_00568b94 (Config Validate)
+    # Delphi: CodiceCliente, SerialCli, TipoCentrale
+    'config_identity': [
+        (0,  1, 'config_option_0445', 'u8'),     # 0x0445 — SetText(0x440)
+        (1,  11, 'gap_0446_0450',     'raw'),    # 0x0446-0x0450
+        (12, 1, 'write_flow_0451',    'u8'),     # 0x0451 — write flow control
+        (13, 1, 'codice_cliente',     'u8'),     # 0x0452 — panel client code
+        (14, 1, 'serial_cli',        'u8'),      # 0x0453 — panel serial client
+        (15, 1, 'tipo_centrale',     'u8'),      # 0x0454 — panel type byte
+    ],
+
+    # ── capability_flag: 0x045E, 1 byte ──────────────────────────────
+    'capability_flag': [
+        (0, 1, 'capability_045E', 'u8'),
+    ],
+
+    # ── output_config: 0x0474, 41 bytes (KYO32/KYO32G/KYO8W) ────────
+    # Output relay configuration + digital communicator parameters.
+    # Kyo_Unit: FUN_005b511c — KYO32 config function
+    # Manual p44-47: TipoUscita, PolarUscita, TempoON/OFF, Oscillazione
+    # Manual p53-55: Protocollo, CodiceCliente CD, Tentativi
+    'output_config': [
+        (0,  1, 'output_misc_0474',   'u8'),      # 0x0474 — SetText(0x42C)
+        # Output parameters: 0x0475-0x0498 (36 bytes of per-output config)
+        (1,  36, 'output_params_0475_0498', 'raw'),
+        # Common-config subset: 0x0499-0x049B — SetText(0x434-0x43C)
+        (37, 1, 'output_common_0499', 'u8'),       # 0x0499 — SetText(0x434)
+        (38, 1, 'output_common_049A', 'u8'),       # 0x049A — SetText(0x438)
+        (39, 1, 'output_common_049B', 'u8'),       # 0x049B — SetText(0x43C)
+        (40, 1, 'output_tail_049C',   'u8'),       # 0x049C
+    ],
+
+    # ── output_extended: 0x04B7, 1 byte (KYO32/KYO32G/KYO8W) ────────
+    'output_extended': [
+        (0, 1, 'output_ext_04B7', 'u8'),        # isolated register
+    ],
+
+    # ── config_read_5: 0x04C8, 2 bytes ───────────────────────────────
+    'config_read_5': [
+        (0, 1, 'config_04C8', 'u8'),
+        (1, 1, 'config_04C9', 'u8'),
+    ],
+
+    # ── communicator: 0x05DC, 25 bytes ───────────────────────────────
+    # Digital communicator configuration.
+    # Manual p53-55: protocollo, codice evento, tentativi, viva voce.
+    'communicator': [
+        (0,  25, 'communicator_05DC_05F4', 'raw'),  # 25 bytes digital comm config
+    ],
+
+    # ── event_action: 0x0605, 22 bytes (KYO32/KYO32G/KYO8W) ─────────
+    # Event-to-action configuration table.
+    # Kyo_Unit: FUN_00591c38, FUN_005b511c
+    # Manual p58-60: up to 100 actions, event→output/comm/phone mapping
+    # Note: 0x0614 has boundary check (value > 0x91 = 145 decimal)
+    'event_action': [
+        (0,  4, 'event_action_0605_0608', 'raw'),   # FUN_00591c38 block
+        (4,  1, 'event_action_0609', 'u8'),
+        (5,  1, 'event_action_060A', 'u8'),
+        (6,  1, 'event_action_060B', 'u8'),
+        (7,  1, 'event_action_060C', 'u8'),
+        (8,  1, 'event_action_060D', 'u8'),
+        (9,  1, 'event_action_060E', 'u8'),
+        (10, 1, 'event_action_060F', 'u8'),
+        (11, 1, 'event_action_0610', 'u8'),
+        (12, 1, 'event_action_0611', 'u8'),
+        (13, 1, 'event_action_0612', 'u8'),
+        (14, 1, 'event_action_0613', 'u8'),          # SetText(0x448) — common config
+        (15, 1, 'event_action_0614', 'u8'),          # SetText(0x450) — val > 0x91 check
+        (16, 6, 'event_action_0615_061A', 'raw'),    # remaining bytes
+    ],
+}
+
+
+def parse_config_block(category, data):
+    """Parse raw config block bytes into named fields.
+
+    Args:
+        category: block category name (key in FULL_CONFIG_FIELDS)
+        data: list or bytes of raw block data
+
+    Returns:
+        dict of field_name → value. u8/seconds/minutes → int,
+        bitfield → int, raw → list of ints, bcd4 → string.
+        Returns None if category has no field definitions.
+    """
+    fields = FULL_CONFIG_FIELDS.get(category)
+    if not fields:
+        return None
+
+    result = {}
+    for offset, size, name, ftype in fields:
+        if offset + size > len(data):
+            break
+        if size == 1:
+            result[name] = data[offset]
+        elif ftype == 'raw':
+            result[name] = list(data[offset:offset + size])
+        elif ftype == 'u16be':
+            result[name] = (data[offset] << 8) | data[offset + 1]
+        elif ftype == 'bcd4':
+            digits = [data[offset + i] & 0x0F for i in range(size)]
+            result[name] = ''.join(str(d) for d in digits)
+        else:
+            result[name] = list(data[offset:offset + size])
+    return result
+
+
+def parse_all_config_blocks(extended_data):
+    """Parse all extended config blocks into structured fields.
+
+    Args:
+        extended_data: dict from read_full_config()['extended'],
+            mapping category → {'address': int, 'length': int, 'data': [int]}
+
+    Returns:
+        dict of category → parsed fields dict.
+        Blocks without field definitions are included with raw data.
+    """
+    parsed = {}
+    for category, block_info in extended_data.items():
+        if category == 'extended_names':
+            parsed[category] = block_info
+            continue
+        data = block_info.get('data', [])
+        fields = parse_config_block(category, data)
+        if fields is not None:
+            parsed[category] = {
+                'address': block_info['address'],
+                'fields': fields,
+            }
+        else:
+            parsed[category] = block_info
+    return parsed

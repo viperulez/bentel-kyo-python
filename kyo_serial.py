@@ -706,11 +706,17 @@ def main():
                 return 1
 
             ext_count = len(config.get('extended', {}))
+            parsed_count = sum(
+                1 for v in config.get('parsed', {}).values()
+                if isinstance(v, dict) and 'fields' in v
+            )
+
             digest = panel.save_config_to_file(config, args.save_full_config)
             file_size = os.path.getsize(args.save_full_config)
 
             print(f"\nFull configuration saved to: {args.save_full_config}")
             print(f"Extended register blocks: {ext_count}")
+            print(f"Parsed config blocks: {parsed_count}")
             print(f"File size: {file_size:,} bytes")
             print(f"SHA-256: {digest}")
 
