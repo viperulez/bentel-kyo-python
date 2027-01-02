@@ -6,6 +6,31 @@ All other registers (names, codes, zone config) default to KYO32 non-G
 per community code — no KYO8W config-memory trace exists yet.
 """
 
+# CP437 high-byte → Unicode. The Bentel panel stores names in Code Page 437.
+CP437_HIGH = (
+    'ÇüéâäàåçêëèïîìÄÅ'  # 0x80-0x8F
+    'ÉæÆôöòûùÿÖÜ¢£¥₧ƒ'  # 0x90-0x9F
+    'áíóúñÑªº¿⌐¬½¼¡«»'  # 0xA0-0xAF
+    '░▒▓│┤╡╢╖╕╣║╗╝╜╛┐'  # 0xB0-0xBF
+    '└┴┬├─┼╞╟╚╔╩╦╠═╬╧'  # 0xC0-0xCF
+    '╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀'  # 0xD0-0xDF
+    'αßΓπΣσµτΦΘΩδ∞φε∩'  # 0xE0-0xEF
+    '≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\xa0'  # 0xF0-0xFF
+)
+
+
+def decode_panel_name(data):
+    """Decode a 16-byte panel name from CP437 to UTF-8 string."""
+    chars = []
+    for b in data:
+        if b == 0x00:
+            break
+        elif 0x20 <= b <= 0x7E:
+            chars.append(chr(b))
+        elif b >= 0x80:
+            chars.append(CP437_HIGH[b - 0x80])
+    return ''.join(chars).rstrip()
+
 MODELS = {
     'KYO4':  {'zones': 8,  'partitions': 4, 'codes': 8,  'family': 'kyo8'},
     'KYO8':  {'zones': 8,  'partitions': 4, 'codes': 8,  'family': 'kyo8'},
@@ -48,6 +73,35 @@ CODE_NAME_ADDR = {
     'kyo32g': [0x1BB0, 0x1BF0, 0x1C30, 0x1C70, 0x1CB0, 0x1CF0],
     'kyo8w': [0x3000, 0x3040, 0x3080, 0x30C0, 0x3100, 0x3140],
     'kyo8': [0x3490, 0x34D0, 0x3510, 0x3550, 0x3590, 0x35D0],
+}
+
+# Output names
+OUTPUT_NAME_ADDR = {
+    'kyo32': [0x3280, 0x32C0, 0x3300, 0x3340],
+    'kyo32g': [0x1E30, 0x1E70, 0x1EB0, 0x1EF0],
+    'kyo8w': [0x3280, 0x32C0, 0x3300, 0x3340],
+    'kyo8': [0x3710, 0x3750],
+}
+
+# Keyfob names
+KEYFOB_NAME_ADDR = {
+    'kyo32': [0x3180, 0x31C0, 0x3200, 0x3240],
+    'kyo32g': [0x1D30, 0x1D70, 0x1DB0, 0x1DF0],
+    'kyo8w': [0x3180, 0x31C0, 0x3200, 0x3240],
+    'kyo8': [0x3610, 0x3650, 0x3690, 0x36D0],
+}
+
+# Keyfob ESN base address (EEPROM, ~1.5s per read)
+KEYFOB_ESN_BASE = 0xC0B1
+KEYFOB_ESN_BYTES = 3
+KEYFOB_MAX = 16
+
+# Max outputs per model family
+OUTPUT_MAX = {
+    'kyo32': 16,
+    'kyo32g': 16,
+    'kyo8w': 8,
+    'kyo8': 5,
 }
 
 # Partition status register
@@ -105,6 +159,14 @@ ZONE_TYPE_NAMES = [
     'Duress', 'Fire', 'Switch', 'Arm Only',
 ]
 
+# Non-G models use the raw byte (not a 3-bit mask) for zone type
+ZONE_TYPE_RAW = {
+    0x00: 'Instant',
+    0x01: 'Delayed',
+    0x02: 'Path',
+    0x18: 'Unconfigured',
+}
+
 # KYO32/32G event code ranges: 8 partitions, 32 zones, 24 codes, 128 keys
 EVENT_TYPES_KYO32 = {
     (0x0000, 0x0007): ("Alarm Partition", True),
@@ -156,14 +218,14 @@ EVENT_TYPES = EVENT_TYPES_KYO32
 
 # System tamper flags: (bit_position, name)
 TAMPER_BITS_KYO8 = [
-    (4, 'Panel Tamper'),
+    (4, 'Zone Tamper'),
     (5, 'False Key'),
     (6, 'BPI Tamper'),
     (7, 'System Tamper'),
 ]
 
 TAMPER_BITS_KYO32 = [
-    (2, 'Panel Tamper'),
+    (2, 'Zone Tamper'),
     (3, 'False Key'),
     (4, 'BPI Tamper'),
     (5, 'System Tamper'),

@@ -223,5 +223,5 @@ def build_zone_bypass_cmd(zone_num, bypass=True):
     else:
         cmd.extend([0x00, 0x00, 0x00, 0x00])
         cmd.extend(mask)
-    cmd.append(bit)
+    cmd.append(sum(cmd[6:14]) & 0xFF)
     return bytes(cmd)

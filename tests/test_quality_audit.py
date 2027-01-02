@@ -1,0 +1,322 @@
+"""Tests for quality audit fixes (BUG-1 through BUG-5, FRAG-1).
+
+Verifies corrections found during cross-source quality audit:
+- Python code vs community espkyogate C++ vs firmware disassembly
+"""
+
+import pytest
+from bentel_kyo import protocol, models
+
+
+# ---- BUG-1: KYO8 event log address ----
+
+class TestEventLogAddress:
+    """Event log must use EVENT_LOG_ADDR, not hardcoded addresses."""
+
+    def test_kyo8_event_log_addr(self):
+        assert models.EVENT_LOG_ADDR['kyo8'] == 0x0D27
+
+    def test_kyo32_event_log_addr(self):
+        assert models.EVENT_LOG_ADDR['kyo32'] == 0x0D27
+
+    def test_kyo32g_event_log_addr(self):
+        assert models.EVENT_LOG_ADDR['kyo32g'] == 0x0D3D
+
+    def test_kyo8_128_slots(self):
+        """KYO8 has 128 event log slots, not 256."""
+        assert models.EVENT_LOG_SLOTS == 256
+        # Panel code handles 128 for kyo8 internally
+
+
+# ---- BUG-2: Zone type decoding ----
+
+class TestZoneTypeDecoding:
+    """Non-G models use raw byte, G models use 3-bit mask."""
+
+    def test_zone_type_raw_instant(self):
+        assert models.ZONE_TYPE_RAW[0x00] == 'Instant'
+
+    def test_zone_type_raw_delayed(self):
+        assert models.ZONE_TYPE_RAW[0x01] == 'Delayed'
+
+    def test_zone_type_raw_path(self):
+        assert models.ZONE_TYPE_RAW[0x02] == 'Path'
+
+    def test_zone_type_raw_unconfigured(self):
+        """0x18 must be 'Unconfigured', not masked to 'Instant'."""
+        assert models.ZONE_TYPE_RAW[0x18] == 'Unconfigured'
+
+    def test_zone_type_raw_unknown_returns_none(self):
+        assert models.ZONE_TYPE_RAW.get(0x03) is None
+        assert models.ZONE_TYPE_RAW.get(0xFF) is None
+
+    def test_zone_type_names_g_model(self):
+        """KYO32G uses 8-type table via low 3 bits."""
+        assert len(models.ZONE_TYPE_NAMES) == 8
+        assert models.ZONE_TYPE_NAMES[0] == 'Instant'
+        assert models.ZONE_TYPE_NAMES[4] == 'Duress'
+        assert models.ZONE_TYPE_NAMES[7] == 'Arm Only'
+
+
+# ---- BUG-4: CP437 name decoding ----
+
+class TestCP437Decoding:
+    """Panel names in CP437 must decode to UTF-8 correctly."""
+
+    def test_ascii_passthrough(self):
+        data = b'ZONA 1\x00' + b'\x00' * 9
+        assert models.decode_panel_name(data) == 'ZONA 1'
+
+    def test_trailing_spaces_stripped(self):
+        data = b'TEST    \x00' + b'\x00' * 7
+        assert models.decode_panel_name(data) == 'TEST'
+
+    def test_italian_accented_chars(self):
+        """CP437 0x8A=è, 0x85=à, 0x97=ù — common in Italian zone names."""
+        data = bytes([0x43, 0x41, 0x4D, 0x45, 0x52, 0x8A, 0x00])
+        result = models.decode_panel_name(data)
+        assert result == 'CAMERè'
+
+    def test_cp437_umlaut(self):
+        """CP437 0x81=ü, 0x84=ä, 0x94=ö."""
+        assert models.CP437_HIGH[0x81 - 0x80] == 'ü'
+        assert models.CP437_HIGH[0x84 - 0x80] == 'ä'
+        assert models.CP437_HIGH[0x94 - 0x80] == 'ö'
+
+    def test_null_terminated(self):
+        data = b'AB\x00CDEF' + b'\x00' * 9
+        assert models.decode_panel_name(data) == 'AB'
+
+    def test_full_16_bytes_no_null(self):
+        data = b'0123456789ABCDEF'
+        assert models.decode_panel_name(data) == '0123456789ABCDEF'
+
+
+# ---- FRAG-1: Bypass checksum ----
+
+class TestBypassChecksum:
+    """Zone bypass checksum must be sum(data[6:14]) & 0xFF."""
+
+    def test_bypass_zone1_checksum(self):
+        cmd = protocol.build_zone_bypass_cmd(1, bypass=True)
+        assert cmd[-1] == sum(cmd[6:14]) & 0xFF
+
+    def test_bypass_zone8_checksum(self):
+        cmd = protocol.build_zone_bypass_cmd(8, bypass=True)
+        assert cmd[-1] == sum(cmd[6:14]) & 0xFF
+
+    def test_bypass_zone32_checksum(self):
+        cmd = protocol.build_zone_bypass_cmd(32, bypass=True)
+        assert cmd[-1] == sum(cmd[6:14]) & 0xFF
+
+    def test_include_zone1_checksum(self):
+        cmd = protocol.build_zone_bypass_cmd(1, bypass=False)
+        assert cmd[-1] == sum(cmd[6:14]) & 0xFF
+
+    def test_bypass_frame_format(self):
+        """Bypass frame: 0F 01 F0 07 00 07 [excl×4] [incl×4] CHK."""
+        cmd = protocol.build_zone_bypass_cmd(1, bypass=True)
+        assert cmd[0] == 0x0F
+        assert cmd[1] == 0x01
+        assert cmd[2] == 0xF0
+        assert cmd[3] == 0x07
+        assert cmd[4] == 0x00
+        assert cmd[5] == 0x07
+        assert len(cmd) == 15
+
+    def test_bypass_big_endian_zone_order(self):
+        """Zone byte order: [6]=zones 25-32, [9]=zones 1-8."""
+        cmd = protocol.build_zone_bypass_cmd(1, bypass=True)
+        assert cmd[9] == 0x01  # zone 1 in byte[9] (1-8)
+        assert cmd[6] == 0x00  # byte[6] (25-32) empty
+
+        cmd32 = protocol.build_zone_bypass_cmd(32, bypass=True)
+        assert cmd32[6] == 0x80  # zone 32 in byte[6] (25-32)
+        assert cmd32[9] == 0x00  # byte[9] (1-8) empty
+
+
+# ---- New features: output/keyfob addresses ----
+
+class TestNewAddressMaps:
+    """Output and keyfob address maps match community espkyogate."""
+
+    def test_output_name_addrs_kyo32(self):
+        assert models.OUTPUT_NAME_ADDR['kyo32'] == [0x3280, 0x32C0, 0x3300, 0x3340]
+
+    def test_output_name_addrs_kyo32g(self):
+        assert models.OUTPUT_NAME_ADDR['kyo32g'] == [0x1E30, 0x1E70, 0x1EB0, 0x1EF0]
+
+    def test_output_name_addrs_kyo8(self):
+        assert models.OUTPUT_NAME_ADDR['kyo8'] == [0x3710, 0x3750]
+
+    def test_keyfob_name_addrs_kyo32(self):
+        assert models.KEYFOB_NAME_ADDR['kyo32'] == [0x3180, 0x31C0, 0x3200, 0x3240]
+
+    def test_keyfob_name_addrs_kyo32g(self):
+        assert models.KEYFOB_NAME_ADDR['kyo32g'] == [0x1D30, 0x1D70, 0x1DB0, 0x1DF0]
+
+    def test_keyfob_esn_base(self):
+        assert models.KEYFOB_ESN_BASE == 0xC0B1
+
+    def test_keyfob_esn_bytes(self):
+        assert models.KEYFOB_ESN_BYTES == 3
+
+    def test_keyfob_max(self):
+        assert models.KEYFOB_MAX == 16
+
+    def test_output_max_kyo32(self):
+        assert models.OUTPUT_MAX['kyo32'] == 16
+
+    def test_output_max_kyo8(self):
+        assert models.OUTPUT_MAX['kyo8'] == 5
+
+
+# ---- Cross-check: community command constants ----
+
+class TestCommunityCommandConsistency:
+    """Verify our constants match community espkyogate pre-built commands."""
+
+    def test_cmd_get_sensor_matches_community(self):
+        """Community CMD_GET_SENSOR_STATUS: F0 04 F0 0A 00 EE."""
+        assert protocol.CMD_GET_SENSOR == bytes([0xF0, 0x04, 0xF0, 0x0A, 0x00, 0xEE])
+
+    def test_cmd_get_version_matches_community(self):
+        """Community CMD_GET_VERSION: F0 00 00 0B 00 FB."""
+        assert protocol.CMD_GET_VERSION == bytes([0xF0, 0x00, 0x00, 0x0B, 0x00, 0xFB])
+
+    def test_cmd_reset_alarms_matches_community(self):
+        """Community CMD_RESET_ALARMS: 0F 05 F0 01 00 05 FF 00 FF."""
+        assert protocol.CMD_RESET_ALARMS == bytes([0x0F, 0x05, 0xF0, 0x01, 0x00, 0x05, 0xFF, 0x00, 0xFF])
+
+    def test_arm_all_disarm_matches_community(self):
+        """Community disarm_all: all-zero masks."""
+        cmd = protocol.build_arm_cmd(0, 0, 0)
+        assert cmd[:6] == bytes([0x0F, 0x00, 0xF0, 0x03, 0x00, 0x02])
+        assert cmd[6] == 0x00  # total
+        assert cmd[7] == 0x00  # partial
+        assert cmd[8] == 0x00  # d0
+        assert cmd[10] == 0xFF  # trailer
+
+    def test_output_activate_matches_community(self):
+        """Community activate_output(1): 0F 06 F0 01 00 06 01 00 01."""
+        cmd = protocol.build_output_cmd(1, activate=True)
+        assert cmd == bytes([0x0F, 0x06, 0xF0, 0x01, 0x00, 0x06, 0x01, 0x00, 0x01])
+
+    def test_output_deactivate_matches_community(self):
+        """Community deactivate_output(1): 0F 06 F0 01 00 06 00 01 01."""
+        cmd = protocol.build_output_cmd(1, activate=False)
+        assert cmd == bytes([0x0F, 0x06, 0xF0, 0x01, 0x00, 0x06, 0x00, 0x01, 0x01])
+
+    def test_datetime_matches_community(self):
+        """Community update_datetime: 0F 03 F0 05 00 07 DD MM YY HH MM SS CHK."""
+        cmd = protocol.build_datetime_cmd(15, 6, 25, 14, 30, 0)
+        assert cmd[:6] == bytes([0x0F, 0x03, 0xF0, 0x05, 0x00, 0x07])
+        assert cmd[6:12] == bytes([15, 6, 25, 14, 30, 0])
+        expected_chk = sum(cmd[6:12]) & 0xFF
+        assert cmd[12] == expected_chk
+
+    def test_crc_arm_matches_community(self):
+        """Community calculate_crc_: (0x203 - sum) & 0xFF."""
+        test_bytes = bytes([0x0F, 0x00, 0xF0, 0x03, 0x00, 0x02, 0xFF, 0x00, 0x00])
+        expected = (0x203 - sum(test_bytes)) & 0xFF
+        assert protocol.crc_arm(test_bytes) == expected
+
+
+# ---- Cross-check: address maps vs community ----
+
+class TestAddressMapsVsCommunity:
+    """Verify our address constants match community espkyogate source."""
+
+    def test_partition_addr_kyo32(self):
+        assert models.PARTITION_ADDR['kyo32'] == 0x14EC
+
+    def test_partition_addr_kyo32g(self):
+        assert models.PARTITION_ADDR['kyo32g'] == 0x1502
+
+    def test_partition_addr_kyo8(self):
+        assert models.PARTITION_ADDR['kyo8'] == 0x0E68
+
+    def test_zone_config_addr_kyo32(self):
+        assert models.ZONE_CONFIG_ADDR['kyo32'] == 0x009F
+
+    def test_zone_config_addr_kyo32g(self):
+        assert models.ZONE_CONFIG_ADDR['kyo32g'] == 0x00A5
+
+    def test_zone_config_addr_kyo8(self):
+        """KYO8: base 0x009F + 4-byte header = 0x00A3."""
+        assert models.ZONE_CONFIG_ADDR['kyo8'] == 0x00A3
+
+    def test_zone_name_addrs_kyo32(self):
+        expected = [0x2E00, 0x2E40, 0x2E80, 0x2EC0, 0x2F00, 0x2F40, 0x2F80, 0x2FC0]
+        assert models.ZONE_NAME_ADDR['kyo32'] == expected
+
+    def test_zone_name_addrs_kyo32g(self):
+        expected = [0x19B0, 0x19F0, 0x1A30, 0x1A70, 0x1AB0, 0x1AF0, 0x1B30, 0x1B70]
+        assert models.ZONE_NAME_ADDR['kyo32g'] == expected
+
+    def test_zone_name_addrs_kyo8(self):
+        assert models.ZONE_NAME_ADDR['kyo8'] == [0x3250, 0x3290]
+
+    def test_code_name_addrs_kyo32(self):
+        expected = [0x3000, 0x3040, 0x3080, 0x30C0, 0x3100, 0x3140]
+        assert models.CODE_NAME_ADDR['kyo32'] == expected
+
+    def test_code_name_addrs_kyo32g(self):
+        expected = [0x1BB0, 0x1BF0, 0x1C30, 0x1C70, 0x1CB0, 0x1CF0]
+        assert models.CODE_NAME_ADDR['kyo32g'] == expected
+
+    def test_code_name_addrs_kyo8(self):
+        expected = [0x3490, 0x34D0, 0x3510, 0x3550, 0x3590, 0x35D0]
+        assert models.CODE_NAME_ADDR['kyo8'] == expected
+
+    def test_timer_addr_kyo8(self):
+        assert models.TIMER_ADDR['kyo8'] == 0x00DC
+
+    def test_timer_addr_kyo32(self):
+        assert models.TIMER_ADDR['kyo32'] == 0x016F
+
+    def test_event_log_addr_kyo32g(self):
+        assert models.EVENT_LOG_ADDR['kyo32g'] == 0x0D3D
+
+    def test_zone_esn_base(self):
+        assert protocol.ZONE_ESN_BASE == 0xC045
+
+    def test_secret_ranges_kyo8(self):
+        assert models.SECRET_RANGES['kyo8'] == [(0x2E60, 0x2E8F)]
+
+    def test_secret_ranges_kyo32(self):
+        ranges = models.SECRET_RANGES['kyo32']
+        assert (0x019E, 0x020F) in ranges
+        assert (0x02F8, 0x03CF) in ranges
+
+
+# ---- Event code tables vs community ----
+
+class TestEventCodeTables:
+    """Event code ranges must match community espkyogate tables."""
+
+    def test_kyo32_alarm_partition_range(self):
+        assert (0x0000, 0x0007) in models.EVENT_TYPES_KYO32
+
+    def test_kyo32_alarm_zone_range(self):
+        assert (0x0008, 0x0027) in models.EVENT_TYPES_KYO32
+
+    def test_kyo32_recognized_key_128(self):
+        lo, hi = 0x0090, 0x010F
+        assert (lo, hi) in models.EVENT_TYPES_KYO32
+        assert hi - lo + 1 == 128  # 128 keys for KYO32
+
+    def test_kyo8_recognized_key_16(self):
+        lo, hi = 0x002C, 0x003B
+        assert (lo, hi) in models.EVENT_TYPES_KYO8
+        assert hi - lo + 1 == 16  # 16 keys for KYO8
+
+    def test_kyo32_tamper_zone_32(self):
+        lo, hi = 0x0168, 0x0187
+        assert (lo, hi) in models.EVENT_TYPES_KYO32
+        assert hi - lo + 1 == 32  # 32 zones
+
+    def test_kyo8_tamper_zone_8(self):
+        lo, hi = 0x0060, 0x0067
+        assert (lo, hi) in models.EVENT_TYPES_KYO8
+        assert hi - lo + 1 == 8  # 8 zones

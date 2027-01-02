@@ -244,12 +244,16 @@ class KyoPanel:
         }
 
     def read_partition_status(self):
-        """Read partition arming status.
+        """Read partition arming status, outputs, and zone memory.
 
         Returns:
             dict with keys:
                 partitions: list of dicts {number, state: str}
                 siren: bool or None
+                outputs: list of output numbers currently active
+                zone_bypass: list of zone numbers currently bypassed
+                zone_alarm_memory: list of zone numbers with alarm memory
+                zone_tamper_memory: list of zone numbers with tamper memory
             None if read failed
         """
         if not self.family:
@@ -283,9 +287,75 @@ class KyoPanel:
 
             partitions.append({'number': i + 1, 'state': state})
 
-        siren = bool((data[4] >> 5) & 1) if len(data) > 4 else None
+        siren = None
+        outputs = []
+        zone_bypass = []
+        zone_alarm_memory = []
+        zone_tamper_memory = []
+        num_zones = self.model_info['zones']
 
-        return {'partitions': partitions, 'siren': siren}
+        if is_kyo8 and len(data) > 4:
+            siren_bit = 6 if self.family == 'kyo8w' else 5
+            siren = bool((data[4] >> siren_bit) & 1)
+            if self.family == 'kyo8w':
+                if len(data) > 6:
+                    for i in range(8):
+                        if (data[6] >> i) & 1:
+                            outputs.append(i + 1)
+            else:
+                for i in range(5):
+                    if (data[4] >> i) & 1:
+                        outputs.append(i + 1)
+            if len(data) > 5:
+                for i in range(num_zones):
+                    if (data[5] >> i) & 1:
+                        zone_bypass.append(i + 1)
+            if len(data) > 6:
+                for i in range(num_zones):
+                    if (data[6] >> i) & 1:
+                        zone_alarm_memory.append(i + 1)
+            if len(data) > 7:
+                for i in range(num_zones):
+                    if (data[7] >> i) & 1:
+                        zone_tamper_memory.append(i + 1)
+        elif not is_kyo8:
+            if len(data) > 4:
+                siren = bool((data[4] >> 5) & 1)
+            if len(data) > 6:
+                for i in range(8):
+                    if (data[6] >> i) & 1:
+                        outputs.append(i + 1)
+            if len(data) > 5:
+                for i in range(8):
+                    if (data[5] >> i) & 1:
+                        outputs.append(i + 9)
+            if len(data) > 10:
+                for i in range(num_zones):
+                    byte_idx = 3 - (i // 8)
+                    bit_idx = i % 8
+                    if (data[7 + byte_idx] >> bit_idx) & 1:
+                        zone_bypass.append(i + 1)
+            if len(data) > 14:
+                for i in range(num_zones):
+                    byte_idx = 3 - (i // 8)
+                    bit_idx = i % 8
+                    if (data[11 + byte_idx] >> bit_idx) & 1:
+                        zone_alarm_memory.append(i + 1)
+            if len(data) > 18:
+                for i in range(num_zones):
+                    byte_idx = 3 - (i // 8)
+                    bit_idx = i % 8
+                    if (data[15 + byte_idx] >> bit_idx) & 1:
+                        zone_tamper_memory.append(i + 1)
+
+        return {
+            'partitions': partitions,
+            'siren': siren,
+            'outputs': outputs,
+            'zone_bypass': zone_bypass,
+            'zone_alarm_memory': zone_alarm_memory,
+            'zone_tamper_memory': zone_tamper_memory,
+        }
 
     def read_access_codes(self):
         """Read all access codes (PINs).
@@ -376,7 +446,7 @@ class KyoPanel:
         """Read name table.
 
         Args:
-            name_type: 'zone', 'partition', or 'code'
+            name_type: 'zone', 'partition', 'code', 'output', or 'keyfob'
 
         Returns:
             list of dicts: {number, name}
@@ -389,6 +459,8 @@ class KyoPanel:
             'zone': (models.ZONE_NAME_ADDR, self.model_info['zones']),
             'partition': (models.PART_NAME_ADDR, self.model_info['partitions']),
             'code': (models.CODE_NAME_ADDR, self.model_info['codes']),
+            'output': (models.OUTPUT_NAME_ADDR, models.OUTPUT_MAX.get(self.family, 16)),
+            'keyfob': (models.KEYFOB_NAME_ADDR, models.KEYFOB_MAX),
         }
         if name_type not in addr_map:
             return None
@@ -415,13 +487,7 @@ class KyoPanel:
                     break
 
                 name_bytes = data[offset:offset+16]
-                name = ''
-                for b in name_bytes:
-                    if 0x20 <= b <= 0x7E:
-                        name += chr(b)
-                    elif b == 0x00:
-                        break
-                name = name.rstrip()
+                name = models.decode_panel_name(name_bytes)
 
                 result.append({'number': idx + 1, 'name': name})
                 idx += 1
@@ -460,13 +526,16 @@ class KyoPanel:
                 break
             b0, b1, b2, b3 = data[off], data[off+1], data[off+2], data[off+3]
 
-            type_idx = b0 & 0x07
-            zone_type = models.ZONE_TYPE_NAMES[type_idx] if type_idx < len(models.ZONE_TYPE_NAMES) else f"0x{b0:02X}"
+            if self.family == 'kyo32g':
+                type_idx = b0 & 0x07
+                zone_type = models.ZONE_TYPE_NAMES[type_idx] if type_idx < len(models.ZONE_TYPE_NAMES) else f"0x{b0:02X}"
+            else:
+                zone_type = models.ZONE_TYPE_RAW.get(b0, f"0x{b0:02X}")
 
             areas = [a + 1 for a in range(8) if (b2 >> a) & 1]
 
             if is_kyo8:
-                enrolled = bool(b1 & 0x20)
+                enrolled = b2 != 0x00
                 balance = "BAL" if (b0 & 0x08) else "NC"
                 attr = b1
             else:
@@ -567,6 +636,41 @@ class KyoPanel:
 
         return result
 
+    def read_keyfob_esn(self):
+        """Read keyfob ESN (wireless serial numbers) from EEPROM.
+
+        Returns:
+            list of dicts: {number, esn} (esn is hex string or None)
+            None if not supported or read failed completely
+        """
+        if not self.family:
+            return None
+
+        if self.family == 'kyo8':
+            return None
+
+        result = []
+        for i in range(models.KEYFOB_MAX):
+            addr = models.KEYFOB_ESN_BASE + (i * models.KEYFOB_ESN_BYTES)
+            data = self.read_register(addr, 3, timeout=2.0)
+            if data is None:
+                if i == 0:
+                    return None
+                result.append({'number': i + 1, 'esn': None})
+                continue
+
+            if len(data) < 3:
+                result.append({'number': i + 1, 'esn': None})
+                continue
+
+            if data[0] == 0 and data[1] == 0 and data[2] == 0:
+                result.append({'number': i + 1, 'esn': None})
+            else:
+                esn = f"{data[0]:02X}{data[1]:02X}{data[2]:02X}"
+                result.append({'number': i + 1, 'esn': esn})
+
+        return result
+
     def read_event_log(self, max_events=256):
         """Read event log (ring buffer).
 
@@ -575,14 +679,9 @@ class KyoPanel:
             sorted by timestamp, limited to max_events most recent
             None if read failed
         """
-        if self.family == 'kyo8':
-            data = self.read_register(0x2BA0, 64, timeout=0.5)
-            if data is None:
-                return None
-            return [{'raw': list(data), 'note': 'KYO8 event log — raw format'}]
-
         base = models.EVENT_LOG_ADDR[self.family]
-        total_bytes = models.EVENT_LOG_SLOTS * models.EVENT_LOG_RECORD_SIZE
+        num_slots = 128 if self.family == 'kyo8' else models.EVENT_LOG_SLOTS
+        total_bytes = num_slots * models.EVENT_LOG_RECORD_SIZE
         all_data = bytearray()
 
         for chunk_start in range(0, total_bytes, 64):
@@ -595,7 +694,7 @@ class KyoPanel:
             time.sleep(0.05)
 
         events = []
-        for slot in range(models.EVENT_LOG_SLOTS):
+        for slot in range(num_slots):
             off = slot * models.EVENT_LOG_RECORD_SIZE
             if off + 6 >= len(all_data):
                 break
@@ -760,11 +859,11 @@ class KyoPanel:
         }
 
     def session_reset(self):
-        """Reset the serial monitoring session (sub-command 0x0D).
+        """Reset the serial monitoring session.
 
-        Resets the panel's current session state. Equivalent to
-        disconnecting and reconnecting the serial cable. Safe to call
-        at any time.
+        Writes data byte 0x00 to address 0xF000. The firmware routes this
+        to the arm/disarm handler, which resets the session state. Safe to
+        call at any time.
 
         Returns:
             True if the panel responded, False otherwise
@@ -825,7 +924,7 @@ class KyoPanel:
             if info is None:
                 return None
 
-        total_steps = 8 + (1 if include_esn else 0) + (1 if include_raw else 0)
+        total_steps = 10 + (2 if include_esn else 0) + (1 if include_raw else 0)
         step = 0
 
         def _progress(name):
@@ -874,6 +973,16 @@ class KyoPanel:
         if code_names is not None:
             result['config']['code_names'] = code_names
 
+        _progress('output_names')
+        output_names = self.read_names('output')
+        if output_names is not None:
+            result['config']['output_names'] = output_names
+
+        _progress('keyfob_names')
+        keyfob_names = self.read_names('keyfob')
+        if keyfob_names is not None:
+            result['config']['keyfob_names'] = keyfob_names
+
         _progress('zone_config')
         zone_config = self.read_zone_config()
         if zone_config is not None:
@@ -900,6 +1009,10 @@ class KyoPanel:
             esn = self.read_zone_esn()
             if esn is not None:
                 result['config']['zone_esn'] = esn
+            _progress('keyfob_esn')
+            kf_esn = self.read_keyfob_esn()
+            if kf_esn is not None:
+                result['config']['keyfob_esn'] = kf_esn
 
         _progress('snapshot')
         sensor = self.read_sensor_status()
@@ -1088,9 +1201,85 @@ class KyoPanel:
         return True
 
     def arm_partitions(self, total_mask=0, partial_mask=0, partial_d0_mask=0):
-        """Arm/disarm partitions. All masks = 0 means disarm all."""
+        """Arm/disarm partitions with explicit masks (low-level).
+
+        WARNING: This sends the masks as-is. Partitions not included in any
+        mask are implicitly disarmed. Use arm_partition() or disarm_partition()
+        for safe single-partition operations that preserve other partitions.
+        """
         cmd = proto.build_arm_cmd(total_mask, partial_mask, partial_d0_mask)
         return self._send_recv(cmd, timeout=1.0) is not None
+
+    def arm_partition(self, partition, mode='total'):
+        """Arm a single partition, preserving other partitions' state.
+
+        Args:
+            partition: 1-8
+            mode: 'total', 'partial', or 'night'
+
+        Returns:
+            True if command succeeded, False otherwise
+        """
+        status = self.read_partition_status()
+        if status is None:
+            return False
+
+        total_mask = 0
+        partial_mask = 0
+        pd0_mask = 0
+        for p in status['partitions']:
+            bit = 1 << (p['number'] - 1)
+            if p['state'] == 'ARMED_TOTAL':
+                total_mask |= bit
+            elif p['state'] == 'ARMED_PARTIAL':
+                partial_mask |= bit
+            elif p['state'] == 'ARMED_NIGHT':
+                pd0_mask |= bit
+
+        bit = 1 << (partition - 1)
+        total_mask &= ~bit
+        partial_mask &= ~bit
+        pd0_mask &= ~bit
+        if mode == 'total':
+            total_mask |= bit
+        elif mode == 'partial':
+            partial_mask |= bit
+        elif mode == 'night':
+            pd0_mask |= bit
+
+        return self.arm_partitions(total_mask, partial_mask, pd0_mask)
+
+    def disarm_partition(self, partition):
+        """Disarm a single partition, preserving other partitions' state.
+
+        Args:
+            partition: 1-8
+
+        Returns:
+            True if command succeeded, False otherwise
+        """
+        status = self.read_partition_status()
+        if status is None:
+            return False
+
+        total_mask = 0
+        partial_mask = 0
+        pd0_mask = 0
+        for p in status['partitions']:
+            bit = 1 << (p['number'] - 1)
+            if p['state'] == 'ARMED_TOTAL':
+                total_mask |= bit
+            elif p['state'] == 'ARMED_PARTIAL':
+                partial_mask |= bit
+            elif p['state'] == 'ARMED_NIGHT':
+                pd0_mask |= bit
+
+        clear = ~(1 << (partition - 1)) & 0xFF
+        total_mask &= clear
+        partial_mask &= clear
+        pd0_mask &= clear
+
+        return self.arm_partitions(total_mask, partial_mask, pd0_mask)
 
     def reset_alarms(self):
         """Reset alarm memory."""

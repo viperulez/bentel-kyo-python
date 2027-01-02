@@ -89,6 +89,22 @@ def _print_partition_status(data):
     if data['siren'] is not None:
         print(f"\nSiren: {'ACTIVE' if data['siren'] else 'off'}")
 
+    outputs = data.get('outputs', [])
+    if outputs:
+        print(f"Active outputs: {', '.join(str(o) for o in outputs)}")
+
+    bypass = data.get('zone_bypass', [])
+    if bypass:
+        print(f"Bypassed zones: {', '.join(str(z) for z in bypass)}")
+
+    alarm_mem = data.get('zone_alarm_memory', [])
+    if alarm_mem:
+        print(f"Alarm memory: {', '.join(str(z) for z in alarm_mem)}")
+
+    tamper_mem = data.get('zone_tamper_memory', [])
+    if tamper_mem:
+        print(f"Tamper memory: {', '.join(str(z) for z in tamper_mem)}")
+
 
 def _print_codes(codes, show_pins=False):
     if codes is None:
@@ -739,6 +755,8 @@ def main():
             _print_names(panel.read_names('zone'), 'Zone')
             _print_names(panel.read_names('partition'), 'Partition')
             _print_names(panel.read_names('code'), 'Code')
+            _print_names(panel.read_names('output'), 'Output')
+            _print_names(panel.read_names('keyfob'), 'Keyfob')
 
         if args.all or args.zones:
             _print_zone_config(panel.read_zone_config())
@@ -748,6 +766,12 @@ def main():
 
         if args.all or args.esn:
             _print_esn(panel.read_zone_esn())
+            keyfob_esn = panel.read_keyfob_esn()
+            if keyfob_esn:
+                print("\n=== Keyfob ESN ===")
+                for entry in keyfob_esn:
+                    esn_str = entry['esn'] or "(not enrolled)"
+                    print(f"  Keyfob {entry['number']:2d}: {esn_str}")
 
         if args.all or args.partition_flags:
             _print_partition_flags(panel.read_partition_flags())
@@ -792,16 +816,22 @@ def main():
             print("OK" if func(*a, **kw) else "FAILED")
 
         if args.arm:
-            _run_write(f"Arming partitions {args.arm} totally",
-                       panel.arm_partitions, total_mask=_parse_partitions(args.arm))
+            for p in args.arm.split(','):
+                pn = int(p.strip())
+                _run_write(f"Arming partition {pn} totally",
+                           panel.arm_partition, pn, 'total')
 
         if args.arm_partial:
-            _run_write(f"Arming partitions {args.arm_partial} partially",
-                       panel.arm_partitions, partial_mask=_parse_partitions(args.arm_partial))
+            for p in args.arm_partial.split(','):
+                pn = int(p.strip())
+                _run_write(f"Arming partition {pn} partially",
+                           panel.arm_partition, pn, 'partial')
 
         if args.arm_night:
-            _run_write(f"Arming partitions {args.arm_night} night mode",
-                       panel.arm_partitions, partial_d0_mask=_parse_partitions(args.arm_night))
+            for p in args.arm_night.split(','):
+                pn = int(p.strip())
+                _run_write(f"Arming partition {pn} night mode",
+                           panel.arm_partition, pn, 'night')
 
         if args.disarm:
             _run_write("Disarming all partitions", panel.arm_partitions)
