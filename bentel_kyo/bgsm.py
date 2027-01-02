@@ -18,9 +18,13 @@ Usage:
     bgsm.close()
 """
 
+import re
 import serial
 import time
 
+
+_PHONE_RE = re.compile(r'^\+?[0-9*#]{1,40}$')
+_VALID_STORES = {'ME', 'MT', 'SM'}
 
 BAUD_RATE = 9600
 PARITY = serial.PARITY_EVEN
@@ -62,6 +66,11 @@ class BgsmModule:
     def __exit__(self, *args):
         self.close()
 
+    @staticmethod
+    def _sanitize(text):
+        """Strip non-printable / terminal-dangerous characters from modem data."""
+        return ''.join(c if c.isprintable() else f'\\x{ord(c):02x}' for c in text)
+
     def _send_at(self, command, timeout=None):
         """Send an AT command and return the response lines.
 
@@ -75,13 +84,16 @@ class BgsmModule:
         if self.ser is None:
             return None
 
-        if not command.endswith('\r'):
-            command += '\r'
+        body = command.rstrip('\r')
+        if any(c in body for c in '\r\n\x1a\x1b'):
+            raise ValueError(f"AT command contains forbidden control characters")
+
+        command = body + '\r'
 
         self.ser.reset_input_buffer()
         self.ser.write(command.encode('ascii'))
         if self.verbose:
-            print(f"  TX: {command.strip()}")
+            print(f"  TX: {body}")
 
         old_timeout = self.ser.timeout
         if timeout is not None:
@@ -99,11 +111,11 @@ class BgsmModule:
                 if not line:
                     continue
                 if self.verbose:
-                    print(f"  RX: {line}")
+                    print(f"  RX: {self._sanitize(line)}")
                 if line == 'OK':
                     lines.append(line)
                     return lines
-                if line.lower().startswith('error') or line == 'ERROR':
+                if line == 'ERROR' or line.startswith('+CME ERROR:') or line.startswith('+CMS ERROR:'):
                     lines.append(line)
                     return None
                 lines.append(line)
@@ -193,12 +205,14 @@ class BgsmModule:
         Returns:
             list of dicts with keys: index, number, type, name
         """
-        self._send_at(f'AT+CPBS="{store}"')
+        if store not in _VALID_STORES:
+            raise ValueError(f"Invalid phonebook store '{store}', must be one of {_VALID_STORES}")
+        max_entries = int(max_entries)
+        if not 1 <= max_entries <= 500:
+            raise ValueError(f"max_entries must be 1-500, got {max_entries}")
 
-        if max_entries <= 100:
-            resp = self._send_at(f'AT+CPBR=1,{max_entries}')
-        else:
-            resp = self._send_at(f'AT+CPBR=1,{max_entries}')
+        self._send_at(f'AT+CPBS="{store}"')
+        resp = self._send_at(f'AT+CPBR=1,{max_entries}')
 
         if resp is None:
             return []
@@ -237,6 +251,14 @@ class BgsmModule:
         Returns:
             True if successful
         """
+        index = int(index)
+        if not 1 <= index <= 200:
+            raise ValueError(f"Phonebook index must be 1-200, got {index}")
+        if not _PHONE_RE.fullmatch(number):
+            raise ValueError(f"Invalid phone number: {number!r}")
+        if name and ('"' in name or any(ord(c) < 0x20 for c in name)):
+            raise ValueError("Phonebook name must not contain quotes or control characters")
+
         if name:
             cmd = f'AT+CPBW={index},"{number}",129,"{name}"'
         else:
@@ -291,6 +313,7 @@ class BgsmModule:
         Returns:
             True if successful
         """
+        index = int(index)
         resp = self._send_at(f'AT+CMGD={index}')
         return resp is not None and any(l == 'OK' for l in resp)
 

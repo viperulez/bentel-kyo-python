@@ -25,6 +25,13 @@ import sys
 from bentel_kyo.bgsm import BgsmModule
 
 
+def _safe(text):
+    """Sanitize modem-derived strings before terminal display."""
+    if not text:
+        return text
+    return ''.join(c if c.isprintable() else f'\\x{ord(c):02x}' for c in str(text))
+
+
 def main():
     parser = argparse.ArgumentParser(
         description='Bentel BGSM-G Module Direct Communication',
@@ -70,11 +77,11 @@ def main():
             print("\n=== BGSM-G Module Identification ===")
             for key, value in info.items():
                 label = key.replace('_', ' ').title()
-                print(f"  {label}: {value or '(not available)'}")
+                print(f"  {label}: {_safe(value) or '(not available)'}")
 
         if args.operator:
             op = bgsm.get_operator()
-            print(f"\nOperator: {op or '(not available)'}")
+            print(f"\nOperator: {_safe(op) or '(not available)'}")
 
         if args.phonebook is not None:
             store = args.phonebook or 'ME'
@@ -82,8 +89,8 @@ def main():
             entries = bgsm.read_phonebook(store=store, max_entries=max_ent)
             print(f"\n=== Phonebook ({store}) — {len(entries)} entries ===")
             for e in entries:
-                name_str = f"  [{e['name']}]" if e['name'] else ''
-                print(f"  #{e['index']:3d}: {e['number']}{name_str}")
+                name_str = f"  [{_safe(e['name'])}]" if e['name'] else ''
+                print(f"  #{e['index']:3d}: {_safe(e['number'])}{name_str}")
             if not entries:
                 print("  (empty)")
 
@@ -91,9 +98,9 @@ def main():
             messages = bgsm.list_sms()
             print(f"\n=== SMS Messages — {len(messages)} total ===")
             for m in messages:
-                print(f"  #{m['index']}: [{m['status']}] From: {m['sender']}  {m['timestamp']}")
+                print(f"  #{m['index']}: [{_safe(m['status'])}] From: {_safe(m['sender'])}  {_safe(m['timestamp'])}")
                 if m['text']:
-                    print(f"         {m['text']}")
+                    print(f"         {_safe(m['text'])}")
             if not messages:
                 print("  (no messages)")
 
@@ -123,7 +130,7 @@ def main():
             resp = bgsm._send_at(args.at)
             if resp:
                 for line in resp:
-                    print(f"  {line}")
+                    print(f"  {_safe(line)}")
             else:
                 print("  (no response or error)")
 
