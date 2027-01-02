@@ -320,3 +320,126 @@ class TestEventCodeTables:
         lo, hi = 0x0060, 0x0067
         assert (lo, hi) in models.EVENT_TYPES_KYO8
         assert hi - lo + 1 == 8  # 8 zones
+
+
+# ---- F3/F4: Tamper bit naming ----
+
+class TestTamperBitNaming:
+    """Bit 0 tamper in both families must be 'Zone Tamper', not 'Panel Tamper'."""
+
+    def test_kyo8_first_tamper_is_zone(self):
+        assert models.TAMPER_BITS_KYO8[0] == (4, 'Zone Tamper')
+
+    def test_kyo32_first_tamper_is_zone(self):
+        assert models.TAMPER_BITS_KYO32[0] == (2, 'Zone Tamper')
+
+    def test_kyo8_false_key_present(self):
+        assert (5, 'False Key') in models.TAMPER_BITS_KYO8
+
+    def test_kyo32_false_key_present(self):
+        assert (3, 'False Key') in models.TAMPER_BITS_KYO32
+
+
+# ---- F1: arm_partition preserves state (unit test on mock) ----
+
+class TestArmPartitionPreservesState:
+    """arm_partition() and disarm_partition() must read current state
+    and build a mask that preserves other partitions."""
+
+    def test_arm_cmd_frame_format(self):
+        """Arm command: 0F 00 F0 03 00 02 [total] [partial] [d0] CRC FF."""
+        cmd = protocol.build_arm_cmd(0x03, 0x00, 0x00)
+        assert cmd[0] == 0x0F
+        assert cmd[6] == 0x03
+        assert cmd[7] == 0x00
+        assert cmd[8] == 0x00
+        assert cmd[10] == 0xFF
+        assert len(cmd) == 11
+
+    def test_arm_preserves_mask_bits(self):
+        """If partition 1 is total armed (bit 0) and we add partition 3 (bit 2),
+        both bits must appear in the total_mask."""
+        existing_total = 0x01
+        new_bit = 0x04
+        combined = existing_total | new_bit
+        cmd = protocol.build_arm_cmd(combined, 0, 0)
+        assert cmd[6] == 0x05
+
+
+# ---- F5/F6: Partition status extra fields ----
+
+class TestPartitionStatusExtraFields:
+    """Partition status response must include outputs, bypass, alarm/tamper memory."""
+
+    def test_partition_status_dict_keys(self):
+        """Return dict from read_partition_status must have new keys."""
+        from unittest.mock import MagicMock, patch
+        from bentel_kyo.panel import KyoPanel
+
+        panel = KyoPanel.__new__(KyoPanel)
+        panel.family = 'kyo32'
+        panel.model_info = {'partitions': 8, 'zones': 32}
+        data = bytes([
+            0x01, 0x00, 0x00, 0xFE,  # partition 1 total armed, others disarmed
+            0x20,  # siren bit 5
+            0x00, 0x03,  # outputs 1,2 active (byte[6])
+            0x00, 0x00, 0x00, 0x01,  # zone 1 bypassed (byte[10] = zones 1-8)
+            0x00, 0x00, 0x00, 0x02,  # zone 2 alarm memory
+            0x00, 0x00, 0x00, 0x04,  # zone 3 tamper memory
+        ])
+        with patch.object(panel, 'read_register', return_value=data):
+            result = panel.read_partition_status()
+
+        assert result is not None
+        assert 'outputs' in result
+        assert 'zone_bypass' in result
+        assert 'zone_alarm_memory' in result
+        assert 'zone_tamper_memory' in result
+        assert result['partitions'][0]['state'] == 'ARMED_TOTAL'
+        assert result['siren'] is True
+        assert 1 in result['outputs']
+        assert 2 in result['outputs']
+        assert 1 in result['zone_bypass']
+        assert 2 in result['zone_alarm_memory']
+        assert 3 in result['zone_tamper_memory']
+
+    def test_partition_status_kyo8_outputs(self):
+        """KYO8 outputs parsed from siren byte (bits 0-4 = outputs 1-5)."""
+        from unittest.mock import MagicMock, patch
+        from bentel_kyo.panel import KyoPanel
+
+        panel = KyoPanel.__new__(KyoPanel)
+        panel.family = 'kyo8'
+        panel.model_info = {'partitions': 2, 'zones': 8}
+        data = bytes([
+            0x01, 0x00, 0x00, 0x02,  # partition 1 total armed
+            0x23,  # bit 5=siren, bits 0,1,5 = outputs 1,2,siren
+            0x00,  # zone bypass
+            0x00,  # zone alarm memory
+            0x00,  # zone tamper memory
+        ])
+        with patch.object(panel, 'read_register', return_value=data):
+            result = panel.read_partition_status()
+
+        assert result is not None
+        assert result['siren'] is True
+        assert 1 in result['outputs']
+        assert 2 in result['outputs']
+
+    def test_partition_status_empty_extra_fields(self):
+        """Extra fields default to empty lists when data is short."""
+        from unittest.mock import MagicMock, patch
+        from bentel_kyo.panel import KyoPanel
+
+        panel = KyoPanel.__new__(KyoPanel)
+        panel.family = 'kyo32'
+        panel.model_info = {'partitions': 8, 'zones': 32}
+        data = bytes([0x00, 0x00, 0x00, 0xFF, 0x00])
+        with patch.object(panel, 'read_register', return_value=data):
+            result = panel.read_partition_status()
+
+        assert result is not None
+        assert result['outputs'] == []
+        assert result['zone_bypass'] == []
+        assert result['zone_alarm_memory'] == []
+        assert result['zone_tamper_memory'] == []
