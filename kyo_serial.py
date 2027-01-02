@@ -18,6 +18,8 @@ Usage:
     python3 kyo_serial.py /dev/ttyUSB0 --bnet           # BNet device status (F007)
     python3 kyo_serial.py /dev/ttyUSB0 --output-status  # Output activity status (F008)
     python3 kyo_serial.py /dev/ttyUSB0 --fw-config      # Firmware config block (F009)
+    python3 kyo_serial.py /dev/ttyUSB0 --bgsm-cid      # BGSM CID registers (0x0130)
+    python3 kyo_serial.py /dev/ttyUSB0 --bgsm-cid-alt  # BGSM CID alternate block (0x0140)
     python3 kyo_serial.py /dev/ttyUSB0 --scan           # Memory scan (config dump)
     python3 kyo_serial.py /dev/ttyUSB0 --all            # Everything
     python3 kyo_serial.py /dev/ttyUSB0 --arm 1,2        # Arm partitions 1,2
@@ -264,6 +266,22 @@ def _print_fw_config(data):
         print(f"  FD{0x10+i:02X}: 0x{b:02X}  ({b:08b})")
 
 
+def _print_bgsm_cid(data):
+    if data is None:
+        print("Read failed")
+        return
+
+    label = data['block'].capitalize()
+    print(f"\n=== BGSM CID Registers ({label}, 0x{data['address']:04X}) ===")
+    print(f"Raw bytes: {data['hex']}")
+    for i in range(0, len(data['raw']), 7):
+        slot = data['raw'][i:i+7]
+        if all(b == 0 for b in slot) or all(b == 0xFF for b in slot):
+            continue
+        slot_hex = ' '.join(f'{b:02X}' for b in slot)
+        print(f"  Device slot {i//7}: {slot_hex}")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description='Bentel KYO Serial Communication Tool',
@@ -291,6 +309,10 @@ def main():
                         help='Read output activity status (F008)')
     parser.add_argument('--fw-config', action='store_true',
                         help='Read firmware configuration block (F009)')
+    parser.add_argument('--bgsm-cid', action='store_true',
+                        help='Read BGSM CID registers (0x0130-0x013F)')
+    parser.add_argument('--bgsm-cid-alt', action='store_true',
+                        help='Read BGSM CID alternate block (0x0140-0x014F, dual-BGSM)')
     parser.add_argument('--all', action='store_true', help='Read everything')
     parser.add_argument('-v', '--verbose', action='store_true', help='Show TX/RX hex')
     parser.add_argument('--no-mask', action='store_true',
@@ -320,7 +342,7 @@ def main():
     has_read = any([args.info, args.status, args.codes, args.names, args.zones,
                      args.timers, args.esn, args.events is not None, args.scan,
                      args.partition_flags, args.bnet, args.output_status,
-                     args.fw_config, args.all])
+                     args.fw_config, args.bgsm_cid, args.bgsm_cid_alt, args.all])
     has_write = any([args.arm, args.arm_partial, args.arm_night, args.disarm,
                      args.reset_alarms, args.output_on, args.output_off,
                      args.output_pulse, args.sync_time, args.bypass,
@@ -377,6 +399,12 @@ def main():
 
         if args.all or args.fw_config:
             _print_fw_config(panel.read_fw_config())
+
+        if args.all or args.bgsm_cid:
+            _print_bgsm_cid(panel.read_bgsm_cid(alternate=False))
+
+        if args.bgsm_cid_alt:
+            _print_bgsm_cid(panel.read_bgsm_cid(alternate=True))
 
         if args.events is not None:
             _print_events(panel.read_event_log(max_events=args.events))

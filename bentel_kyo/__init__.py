@@ -4,8 +4,8 @@ Bentel KYO alarm panel library.
 Communicates with Bentel KYO alarm panels (KYO4/8/8G/8W/32/32G)
 over RS232 serial port at 9600 baud, 8E1.
 
-Protocol reverse-engineered from the espkyogate community project
-and the official Bentel RFH firmware upgrade tool.
+Protocol reverse-engineered from the espkyogate community project,
+the official Bentel RFH firmware upgrade tool, and B_Gsm.exe analysis.
 
 Usage — read panel status:
 
@@ -15,6 +15,7 @@ Usage — read panel status:
         info = panel.detect_model()
         status = panel.read_sensor_status()
         codes = panel.read_access_codes()
+        bgsm = panel.read_bgsm_cid()
 
 Usage — firmware upgrade:
 
@@ -31,10 +32,12 @@ Usage — firmware upgrade:
 """
 
 from .panel import KyoPanel
+from .bgsm import BgsmModule
 from .protocol import BAUD_RATE, BAUD_RATE_FAST, PARITY, STOPBITS, BYTESIZE
 from .models import (
     MODELS, MODEL_DETECT_ORDER, ZONE_TYPE_NAMES,
     EVENT_TYPES, EVENT_TYPES_KYO32, EVENT_TYPES_KYO8,
+    BGSM_CID_ADDR, BGSM_CID_ALT_ADDR, BGSM_CID_BLOCK_SIZE,
 )
 from .firmware import (
     FirmwareUpgrader, extract_firmware_from_rfh,
@@ -42,9 +45,10 @@ from .firmware import (
     FIRMWARE_FLASH_SIZE, FLASH_BASE,
 )
 
-__version__ = '2.1.0'
+__version__ = '2.2.0'
 __all__ = [
     'KyoPanel',
+    'BgsmModule',
     'FirmwareUpgrader',
     'extract_firmware_from_rfh',
     'extract_upgrade_payloads',
@@ -52,4 +56,7 @@ __all__ = [
     'MODELS',
     'BAUD_RATE',
     'BAUD_RATE_FAST',
+    'BGSM_CID_ADDR',
+    'BGSM_CID_ALT_ADDR',
+    'BGSM_CID_BLOCK_SIZE',
 ]

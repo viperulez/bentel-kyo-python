@@ -371,7 +371,85 @@ write to flash — all flash operations are bootloader-only.
 
 ---
 
-## 9. Security Notes
+## 9. BGSM-G Module
+
+The BGSM-G (GSM/GPRS communicator, NXP LPC2103 / DSC GS3055-I) has two communication
+interfaces:
+
+### 9.1 KYO Panel Registers (via F0 Protocol)
+
+BGSM CID (Contact ID) configuration is stored in the KYO panel's register space:
+
+| Address Range | Size | Content |
+|---------------|------|---------|
+| 0x0130–0x013F | 16B | Primary BGSM CID block |
+| 0x0140–0x014F | 16B | Alternate BGSM CID block (dual-BGSM configurations) |
+
+The firmware's `serial_cmd_handler` (0x6CB6) validates addresses in `[0x0130, 0x013F]`
+and uses an event-log-based offset: `0x0D3D + device_index × 7`. Each 7-byte slot
+in this overlay corresponds to a CID event reporting entry for one bus device.
+
+For dual-BGSM configurations, the write handler at 0xC5B2 selects between base 0x0130
+(primary) and 0x0140 (alternate) based on I/O register 0x5D bit 3.
+
+Read these registers via the standard F0 protocol:
+```
+F0 30 01 0F 00 50    — read 16 bytes at 0x0130 (primary block)
+F0 40 01 0F 00 60    — read 16 bytes at 0x0140 (alternate block)
+```
+
+### 9.2 Direct AT Commands (Separate Serial Connection)
+
+When connected directly to the BGSM-G module's serial port (not through the KYO panel),
+the module accepts standard GSM AT commands at 9600 baud, 8E1 with DTR asserted.
+
+| Command | Purpose |
+|---------|---------|
+| `AT+CGMI` | Manufacturer identification |
+| `AT+CGMM` | Model identification |
+| `AT+GMR` | Firmware revision |
+| `AT+CGSN` | IMEI number |
+| `AT+CRSM=176,242` | SIM ICCID (via restricted SIM access) |
+| `AT+COPS?` | Current network operator |
+| `AT+CMGF=1` | Set SMS text mode |
+| `AT+CSMP=17,167,0,0` | SMS text parameters (24h validity) |
+| `AT+CMGL="ALL"` | List all SMS messages |
+| `AT+CMGD=<n>` | Delete SMS by index |
+| `AT+CMGD=1,4` | Delete all SMS |
+| `AT+CMGW` | Write SMS to storage |
+| `AT+CPBS="ME"/"MT"` | Select phonebook storage |
+| `AT+CPBR=1,100` | Read phonebook entries |
+| `AT+CPBW=<idx>,"<num>"` | Write phonebook entry |
+| `AT+CPMS="<store>"` | Select message storage |
+| `AT+CCLK="<datetime>"` | Set module clock |
+| `AT+MIPCALL=0` | Close GPRS connection (SiWi/Motorola extension) |
+| `AT+MIPCLOSE=1` | Close IP socket (SiWi/Motorola extension) |
+
+### 9.3 SMS Remote Control
+
+The BGSM-G supports remote output control via SMS:
+- `#<user_code>#<command>=ON` — activate output
+- `#<user_code>#<command>=OFF` — deactivate output
+- `#<user_code>#*PRG*` — enable remote programming
+
+### 9.4 BGSM Configuration (BGSM.INI)
+
+B_Gsm.exe stores BGSM-specific configuration in `.\BGSM.INI`:
+
+| Key | Description |
+|-----|-------------|
+| `ServBGSM_I_1` | CID receiver address 1 |
+| `ServBGSM_I_2` | CID receiver address 2 |
+| `MaskEventiBGSM_I` | Event reporting mask |
+| `MaskSms` / `MaskTel` | SMS and telephone event masks |
+| `Telefono` / `TelCentrale` | Phone numbers |
+| `SMSAttiv` / `SMSRipr` | SMS activation/restore text |
+| `SMSDataPrimo` / `SMSOraPrimo` | First periodic SMS date/time |
+| `SMSIntervallo1` / `SMSIntervallo2` | Periodic intervals (days/hours) |
+
+---
+
+## 10. Security Notes
 
 - Factory default codes: `0200` (installer), `0300` (user)
 - No backdoor codes found in firmware analysis

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bentel-kyo"
-version = "2.1.0"
-description = "Python library for Bentel KYO alarm panels (serial protocol + firmware upgrade)"
+version = "2.2.0"
+description = "Python library for Bentel KYO alarm panels (serial protocol, firmware upgrade, BGSM-G module)"
 requires-python = ">=3.9"
 license = "MIT"
 dependencies = [
@@ -18,9 +18,10 @@ dev = ["pytest>=7"]
 [project.scripts]
 kyo-serial = "kyo_serial:main"
 kyo-firmware-upgrade = "kyo_firmware_upgrade:main"
+kyo-bgsm = "kyo_bgsm:main"
 
 [tool.setuptools]
-py-modules = ["kyo_serial", "kyo_firmware_upgrade"]
+py-modules = ["kyo_serial", "kyo_firmware_upgrade", "kyo_bgsm"]
 
 [tool.setuptools.packages.find]
 include = ["bentel_kyo*"]

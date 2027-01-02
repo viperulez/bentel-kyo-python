@@ -725,6 +725,37 @@ class KyoPanel:
             'hex': data.hex(' '),
         }
 
+    def read_bgsm_cid(self, alternate=False):
+        """Read BGSM Contact ID configuration registers.
+
+        The KYO panel stores BGSM CID event reporting config at addresses
+        0x0130-0x013F (primary) and 0x0140-0x014F (alternate, for dual-BGSM).
+        These overlay the per-device event log area at 0x0D3D + device_index * 7.
+
+        Args:
+            alternate: if True, read the alternate block (0x0140) instead
+                       of the primary (0x0130). Only relevant for dual-BGSM
+                       configurations (firmware selects via I/O reg 0x5D bit 3).
+
+        Returns:
+            dict with keys:
+                raw: list of 16 ints (byte values)
+                hex: hex string
+                address: base address read (0x0130 or 0x0140)
+                block: 'primary' or 'alternate'
+            None if read failed
+        """
+        addr = models.BGSM_CID_ALT_ADDR if alternate else models.BGSM_CID_ADDR
+        data = self.read_register(addr, models.BGSM_CID_BLOCK_SIZE)
+        if data is None:
+            return None
+        return {
+            'raw': list(data),
+            'hex': data.hex(' '),
+            'address': addr,
+            'block': 'alternate' if alternate else 'primary',
+        }
+
     def session_reset(self):
         """Reset the serial monitoring session (sub-command 0x0D).
 

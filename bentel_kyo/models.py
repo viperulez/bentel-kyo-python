@@ -84,6 +84,14 @@ EVENT_LOG_ADDR = {
 EVENT_LOG_SLOTS = 256
 EVENT_LOG_RECORD_SIZE = 7
 
+# BGSM CID (Contact ID) register blocks in KYO panel memory.
+# Firmware-validated: serial_cmd_handler at 0x6CB6 checks [0x0130, 0x013F],
+# write handler at 0xC5B2 selects 0x0130 (primary) or 0x0140 (alternate).
+# These overlay the event log area: each 7-byte slot = 0x0D3D + device_index * 7.
+BGSM_CID_ADDR = 0x0130       # primary BGSM CID block (16 bytes)
+BGSM_CID_ALT_ADDR = 0x0140   # alternate block for dual-BGSM configs (16 bytes)
+BGSM_CID_BLOCK_SIZE = 16
+
 # Secret ranges for memory scan masking (access codes + phone numbers)
 SECRET_RANGES = {
     'kyo8': [(0x2E60, 0x2E8F)],
