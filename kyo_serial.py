@@ -595,7 +595,9 @@ def main():
 
     config_grp = parser.add_argument_group('Configuration save/load')
     config_grp.add_argument('--save-config', metavar='FILE',
-                            help='Save full panel configuration to JSON file')
+                            help='Save panel configuration to JSON file')
+    config_grp.add_argument('--save-full-config', metavar='FILE',
+                            help='Save COMPLETE config (all ~350 registers) to JSON file')
     config_grp.add_argument('--load-config', metavar='FILE',
                             help='Load configuration from JSON file (dry-run by default)')
     config_grp.add_argument('--write-names', action='store_true',
@@ -636,7 +638,7 @@ def main():
 
     args = parser.parse_args()
 
-    has_config = args.save_config or args.load_config
+    has_config = args.save_config or args.save_full_config or args.load_config
     has_read = any([args.info, args.status, args.codes, args.names, args.zones,
                      args.timers, args.esn, args.events is not None, args.scan,
                      args.partition_flags, args.bnet, args.output_status,
@@ -679,6 +681,36 @@ def main():
             file_size = os.path.getsize(args.save_config)
 
             print(f"\nConfiguration saved to: {args.save_config}")
+            print(f"File size: {file_size:,} bytes")
+            print(f"SHA-256: {digest}")
+
+            has_codes = bool(config.get('config', {}).get('access_codes'))
+            if has_codes:
+                print(f"\nWARNING: File contains access codes (PINs) in cleartext.")
+                print(f"         File created with 600 permissions (owner read/write only).")
+
+        # ---- FULL CONFIG SAVE ----
+        if args.save_full_config:
+            def _full_progress(name, current, total):
+                pct = current * 100 // total if total else 0
+                print(f"  [{current}/{total} {pct}%] Reading {name}...")
+
+            print(f"\n=== Saving Full Configuration (all registers) ===")
+            print(f"Panel: {info['model']} ({info['firmware']})")
+            config = panel.read_full_config(
+                include_esn=args.include_esn,
+                progress_cb=_full_progress,
+            )
+            if config is None:
+                print("ERROR: Failed to read panel configuration")
+                return 1
+
+            ext_count = len(config.get('extended', {}))
+            digest = panel.save_config_to_file(config, args.save_full_config)
+            file_size = os.path.getsize(args.save_full_config)
+
+            print(f"\nFull configuration saved to: {args.save_full_config}")
+            print(f"Extended register blocks: {ext_count}")
             print(f"File size: {file_size:,} bytes")
             print(f"SHA-256: {digest}")
 
