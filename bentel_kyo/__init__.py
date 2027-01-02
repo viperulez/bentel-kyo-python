@@ -38,6 +38,7 @@ from .models import (
     MODELS, MODEL_DETECT_ORDER, ZONE_TYPE_NAMES,
     EVENT_TYPES, EVENT_TYPES_KYO32, EVENT_TYPES_KYO8,
     BGSM_CID_ADDR, BGSM_CID_ALT_ADDR, BGSM_CID_BLOCK_SIZE,
+    FULL_CONFIG_BLOCKS, EXTENDED_NAME_ADDRS,
 )
 from .firmware import (
     FirmwareUpgrader, extract_firmware_from_rfh,
@@ -45,7 +46,7 @@ from .firmware import (
     FIRMWARE_FLASH_SIZE, FLASH_BASE,
 )
 
-__version__ = '2.4.0'
+__version__ = '2.5.0'
 __all__ = [
     'KyoPanel',
     'BgsmModule',
@@ -59,4 +60,6 @@ __all__ = [
     'BGSM_CID_ADDR',
     'BGSM_CID_ALT_ADDR',
     'BGSM_CID_BLOCK_SIZE',
+    'FULL_CONFIG_BLOCKS',
+    'EXTENDED_NAME_ADDRS',
 ]

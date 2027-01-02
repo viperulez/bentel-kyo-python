@@ -32,4 +32,4 @@ def test_import_constants():
 
 def test_version():
     from bentel_kyo import __version__
-    assert __version__ == '2.4.0'
+    assert __version__ == '2.5.0'

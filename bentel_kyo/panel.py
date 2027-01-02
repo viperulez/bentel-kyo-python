@@ -1052,6 +1052,82 @@ class KyoPanel:
 
         return result
 
+    def read_full_config(self, include_esn=False, progress_cb=None):
+        """Read complete panel configuration for backup.
+
+        Reads all config registers discovered from Kyo_Unit.exe reverse
+        engineering (~350 registers), plus everything from save_config().
+        Returns the most complete panel configuration snapshot possible.
+
+        Safe: performs only read operations.
+
+        Args:
+            include_esn: if True, include wireless ESN (slow, ~1.5s/zone)
+            progress_cb: optional callback(step_name, current, total)
+
+        Returns:
+            dict with meta, config, extended, snapshot sections
+            None if panel detection failed
+        """
+        if not self.model_info:
+            info = self.detect_model()
+            if info is None:
+                return None
+
+        ext_blocks = [
+            b for b in models.FULL_CONFIG_BLOCKS
+            if b[3] is None or self.family in b[3]
+        ]
+        base_steps = 10 + (2 if include_esn else 0)
+        ext_steps = len(ext_blocks) + 1  # +1 for name blocks
+        combined_total = base_steps + ext_steps
+
+        def _wrapped_progress(name, current, _total):
+            if progress_cb:
+                progress_cb(name, current, combined_total)
+
+        result = self.save_config(
+            include_esn=include_esn, include_raw=False,
+            progress_cb=_wrapped_progress,
+        )
+        if result is None:
+            return None
+
+        extended = {}
+        for i, (start, length, category, _fam) in enumerate(ext_blocks):
+            if progress_cb:
+                progress_cb(f'ext:{category}', base_steps + i + 1, combined_total)
+            data = self.read_register(start, length, timeout=0.5)
+            if data is not None:
+                extended[category] = {
+                    'address': start,
+                    'length': length,
+                    'data': list(data),
+                }
+
+        if progress_cb:
+            progress_cb('ext:extended_names', combined_total, combined_total)
+        ext_names = []
+        for addr in models.EXTENDED_NAME_ADDRS:
+            read_len = 32 if addr >= 0x2AF0 else 64
+            data = self.read_register(addr, read_len, timeout=0.5)
+            if data is None:
+                continue
+            names = []
+            for j in range(read_len // 16):
+                name_bytes = data[j * 16:(j + 1) * 16]
+                names.append(models.decode_panel_name(name_bytes))
+            ext_names.append({
+                'address': addr,
+                'names': names,
+                'raw': list(data),
+            })
+        if ext_names:
+            extended['extended_names'] = ext_names
+
+        result['extended'] = extended
+        return result
+
     @staticmethod
     def save_config_to_file(config_dict, filepath):
         """Write config dict to a JSON file with integrity checksum.

@@ -242,3 +242,42 @@ WARNING_NAMES_KYO8 = [
     "Mains Failure", "BPI Missing", "Fuse Fault", "Low Battery",
     "bit4", "Phone Line", "Default Codes",
 ]
+
+# Full config register blocks for complete panel backup (read_full_config).
+# Each tuple: (start_address, byte_count, category_name, families).
+# families: None = all families, tuple of family keys = only those.
+# Derived from Kyo_Unit.exe RE (994 read calls, 397 unique addresses).
+# All blocks are read-only safe. Max 64 bytes per read (protocol limit).
+FULL_CONFIG_BLOCKS = [
+    # addr   len  category               families
+    (0x000C, 21, 'system_options',        None),                              # 0x000C-0x0020
+    (0x0023, 41, 'area_config',           None),                              # 0x0023-0x004B
+    (0x0053,  1, 'misc_system',           None),
+    (0x0058,  4, 'radio_zone',            None),                              # 0x0058-0x005B
+    (0x0069, 26, 'global_expansion',      None),                              # 0x0069-0x0082
+    (0x0090, 12, 'zone_advanced_1',       None),                              # 0x0090-0x009B
+    (0x00A0, 11, 'zone_advanced_2',       None),                              # 0x00A0-0x00AA
+    (0x00B4,  9, 'radio_wireless',        None),                              # 0x00B4-0x00BC
+    (0x00D1,  2, 'radio_system',          None),
+    (0x00DF, 27, 'zone_attributes',       ('kyo32', 'kyo32g', 'kyo8w')),     # 0x00DF-0x00F9
+    (0x0168, 11, 'partition_timers',      ('kyo32', 'kyo32g', 'kyo8w')),     # 0x0168-0x0172
+    (0x0189, 14, 'code_config',           ('kyo32', 'kyo32g', 'kyo8w')),     # 0x0189-0x0196
+    (0x01A6,  3, 'brand_options',         ('kyo32', 'kyo32g', 'kyo8w')),     # 0x01A6-0x01A8
+    (0x01BD,  5, 'post_code_config',      ('kyo32', 'kyo32g', 'kyo8w')),     # 0x01BD-0x01C1
+    (0x01F5, 63, 'kyo32g_extended',       ('kyo32g',)),                       # 0x01F5-0x0233
+    (0x03EA,  4, 'telephone',             None),                              # 0x03EA-0x03ED
+    (0x041D,  4, 'options_grid',          None),                              # 0x041D-0x0420
+    (0x042E,  5, 'hardware_version',      None),                              # 0x042E-0x0432
+    (0x0445, 16, 'config_identity',       None),                              # 0x0445-0x0454
+    (0x045E,  1, 'capability_flag',       None),
+    (0x0474, 41, 'output_config',         ('kyo32', 'kyo32g', 'kyo8w')),     # 0x0474-0x049C
+    (0x04B7,  1, 'output_extended',       ('kyo32', 'kyo32g', 'kyo8w')),
+    (0x04C8,  2, 'config_read_5',         None),
+    (0x05DC, 25, 'communicator',          None),                              # 0x05DC-0x05F4
+    (0x0605, 22, 'event_action',          ('kyo32', 'kyo32g', 'kyo8w')),     # 0x0605-0x061A
+]
+
+# Extended name/description blocks for read_full_config.
+# 64-byte reads (4 × 16-byte CP437 names each), except 0x2AF9 (32 bytes).
+# Timer/event/output descriptions, separate from zone/partition/code names.
+EXTENDED_NAME_ADDRS = [0x2711, 0x2751, 0x2791, 0x2AF9]

@@ -443,3 +443,243 @@ class TestPartitionStatusExtraFields:
         assert result['zone_bypass'] == []
         assert result['zone_alarm_memory'] == []
         assert result['zone_tamper_memory'] == []
+
+
+# ---- FULL_CONFIG_BLOCKS structural validation ----
+
+class TestFullConfigBlocks:
+    """Verify FULL_CONFIG_BLOCKS definitions are internally consistent."""
+
+    def test_all_blocks_within_protocol_limit(self):
+        for start, length, name, families in models.FULL_CONFIG_BLOCKS:
+            assert length <= 64, f"{name}: {length} exceeds 64-byte protocol limit"
+
+    def test_all_blocks_positive_length(self):
+        for start, length, name, families in models.FULL_CONFIG_BLOCKS:
+            assert length >= 1, f"{name}: length must be >= 1"
+
+    def test_no_duplicate_categories(self):
+        names = [b[2] for b in models.FULL_CONFIG_BLOCKS]
+        assert len(names) == len(set(names))
+
+    def test_valid_family_tuples(self):
+        valid = {'kyo8', 'kyo8w', 'kyo32', 'kyo32g'}
+        for start, length, name, families in models.FULL_CONFIG_BLOCKS:
+            if families is not None:
+                assert isinstance(families, tuple), f"{name}: families must be tuple"
+                for f in families:
+                    assert f in valid, f"{name}: unknown family '{f}'"
+
+    def test_kyo32g_extended_is_g_only(self):
+        for start, length, name, families in models.FULL_CONFIG_BLOCKS:
+            if name == 'kyo32g_extended':
+                assert families == ('kyo32g',)
+                assert start == 0x01F5
+                assert length == 63
+
+    def test_no_overlapping_blocks_per_family(self):
+        for family in ('kyo8', 'kyo8w', 'kyo32', 'kyo32g'):
+            ranges = []
+            for start, length, name, families in models.FULL_CONFIG_BLOCKS:
+                if families is None or family in families:
+                    ranges.append((start, start + length - 1, name))
+            ranges.sort()
+            for i in range(len(ranges) - 1):
+                _, end_a, name_a = ranges[i]
+                start_b, _, name_b = ranges[i + 1]
+                assert end_a < start_b, (
+                    f"{family}: {name_a} (0x{end_a:04X}) overlaps "
+                    f"{name_b} (0x{start_b:04X})"
+                )
+
+    def test_blocks_in_ascending_address_order(self):
+        addrs = [b[0] for b in models.FULL_CONFIG_BLOCKS]
+        assert addrs == sorted(addrs)
+
+    def test_extended_name_addrs_valid(self):
+        assert len(models.EXTENDED_NAME_ADDRS) >= 3
+        for addr in models.EXTENDED_NAME_ADDRS:
+            assert addr >= 0x2711
+
+    def test_community_timer_addr_covered(self):
+        """Community reads 26 bytes from 0x016F for timers."""
+        for start, length, name, families in models.FULL_CONFIG_BLOCKS:
+            if name == 'partition_timers':
+                assert start <= 0x016F < start + length
+
+    def test_hardware_version_block(self):
+        """0x042E-0x0432: 5-byte HW version from Kyo_Unit analysis."""
+        for start, length, name, families in models.FULL_CONFIG_BLOCKS:
+            if name == 'hardware_version':
+                assert start == 0x042E
+                assert length == 5
+                assert families is None
+
+    def test_panel_identity_covered(self):
+        """0x0452-0x0454 (CodiceCliente, SerialCli, TipoCentrale)."""
+        found = False
+        for start, length, name, families in models.FULL_CONFIG_BLOCKS:
+            if start <= 0x0452 and start + length > 0x0454:
+                found = True
+                break
+        assert found
+
+    def test_kyo32_block_count(self):
+        """KYO32 should get all blocks except kyo32g_extended."""
+        count = sum(
+            1 for _, _, _, fam in models.FULL_CONFIG_BLOCKS
+            if fam is None or 'kyo32' in fam
+        )
+        assert count == len(models.FULL_CONFIG_BLOCKS) - 1
+
+    def test_kyo8_gets_fewer_blocks(self):
+        """KYO8 should get only family=None blocks."""
+        kyo8_count = sum(
+            1 for _, _, _, fam in models.FULL_CONFIG_BLOCKS
+            if fam is None or 'kyo8' in fam
+        )
+        all_count = len(models.FULL_CONFIG_BLOCKS)
+        assert kyo8_count < all_count
+
+
+# ---- read_full_config mock test ----
+
+class TestReadFullConfig:
+    """Test read_full_config method with mocked serial."""
+
+    def _make_panel(self, family='kyo32'):
+        from bentel_kyo.panel import KyoPanel
+        panel = KyoPanel.__new__(KyoPanel)
+        panel.port = '/dev/null'
+        panel.verbose = False
+        panel.ser = None
+        panel.family = family
+        panel.model = 'KYO32' if family == 'kyo32' else family.upper()
+        panel.firmware = 'KYO32   2.13'
+        panel.model_info = models.MODELS.get(
+            panel.model, models.MODELS.get('KYO32')
+        )
+        return panel
+
+    def test_returns_extended_section(self):
+        from unittest.mock import patch, MagicMock
+        panel = self._make_panel('kyo32')
+
+        call_count = [0]
+        def mock_read_register(addr, length, timeout=0.5):
+            call_count[0] += 1
+            return bytes(length)
+
+        def mock_send_recv(cmd, timeout=0.5):
+            return bytes(12) + bytes([sum(bytes(12)) & 0xFF])
+
+        with patch.object(panel, 'read_register', side_effect=mock_read_register), \
+             patch.object(panel, '_send_recv', side_effect=mock_send_recv):
+            result = panel.read_full_config()
+
+        assert result is not None
+        assert 'extended' in result
+        assert 'config' in result
+        assert 'meta' in result
+        assert 'system_options' in result['extended']
+        assert 'area_config' in result['extended']
+
+    def test_kyo32g_includes_extended_block(self):
+        from unittest.mock import patch
+        panel = self._make_panel('kyo32g')
+        panel.model = 'KYO32G'
+        panel.model_info = models.MODELS['KYO32G']
+
+        def mock_read_register(addr, length, timeout=0.5):
+            return bytes(length)
+
+        def mock_send_recv(cmd, timeout=0.5):
+            return bytes(12) + bytes([sum(bytes(12)) & 0xFF])
+
+        with patch.object(panel, 'read_register', side_effect=mock_read_register), \
+             patch.object(panel, '_send_recv', side_effect=mock_send_recv):
+            result = panel.read_full_config()
+
+        assert 'kyo32g_extended' in result['extended']
+
+    def test_kyo32_excludes_g_extended(self):
+        from unittest.mock import patch
+        panel = self._make_panel('kyo32')
+
+        def mock_read_register(addr, length, timeout=0.5):
+            return bytes(length)
+
+        def mock_send_recv(cmd, timeout=0.5):
+            return bytes(12) + bytes([sum(bytes(12)) & 0xFF])
+
+        with patch.object(panel, 'read_register', side_effect=mock_read_register), \
+             patch.object(panel, '_send_recv', side_effect=mock_send_recv):
+            result = panel.read_full_config()
+
+        assert 'kyo32g_extended' not in result['extended']
+
+    def test_progress_callback_called(self):
+        from unittest.mock import patch
+        panel = self._make_panel('kyo32')
+
+        def mock_read_register(addr, length, timeout=0.5):
+            return bytes(length)
+
+        def mock_send_recv(cmd, timeout=0.5):
+            return bytes(12) + bytes([sum(bytes(12)) & 0xFF])
+
+        progress_calls = []
+
+        with patch.object(panel, 'read_register', side_effect=mock_read_register), \
+             patch.object(panel, '_send_recv', side_effect=mock_send_recv):
+            result = panel.read_full_config(
+                progress_cb=lambda name, cur, tot: progress_calls.append((name, cur, tot))
+            )
+
+        assert len(progress_calls) > 20
+        ext_calls = [c for c in progress_calls if c[0].startswith('ext:')]
+        assert len(ext_calls) > 0
+        last = progress_calls[-1]
+        assert last[1] == last[2]  # final step == total
+
+    def test_handles_read_failures_gracefully(self):
+        from unittest.mock import patch
+        panel = self._make_panel('kyo32')
+
+        read_count = [0]
+        def mock_read_register(addr, length, timeout=0.5):
+            read_count[0] += 1
+            if addr >= 0x0400:
+                return None
+            return bytes(length)
+
+        def mock_send_recv(cmd, timeout=0.5):
+            return bytes(12) + bytes([sum(bytes(12)) & 0xFF])
+
+        with patch.object(panel, 'read_register', side_effect=mock_read_register), \
+             patch.object(panel, '_send_recv', side_effect=mock_send_recv):
+            result = panel.read_full_config()
+
+        assert result is not None
+        assert 'extended' in result
+        assert 'communicator' not in result['extended']
+
+    def test_extended_block_data_format(self):
+        from unittest.mock import patch
+        panel = self._make_panel('kyo32')
+
+        def mock_read_register(addr, length, timeout=0.5):
+            return bytes(range(length))
+
+        def mock_send_recv(cmd, timeout=0.5):
+            return bytes(12) + bytes([sum(bytes(12)) & 0xFF])
+
+        with patch.object(panel, 'read_register', side_effect=mock_read_register), \
+             patch.object(panel, '_send_recv', side_effect=mock_send_recv):
+            result = panel.read_full_config()
+
+        block = result['extended']['system_options']
+        assert block['address'] == 0x000C
+        assert block['length'] == 21
+        assert isinstance(block['data'], list)
+        assert len(block['data']) == 21
