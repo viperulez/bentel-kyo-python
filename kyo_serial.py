@@ -669,12 +669,7 @@ def main():
             has_codes = bool(config.get('config', {}).get('access_codes'))
             if has_codes:
                 print(f"\nWARNING: File contains access codes (PINs) in cleartext.")
-                print(f"         Protect with restrictive permissions or encryption.")
-                try:
-                    os.chmod(args.save_config, 0o600)
-                    print(f"         File permissions set to 600 (owner read/write only).")
-                except OSError:
-                    pass
+                print(f"         File created with 600 permissions (owner read/write only).")
 
         # ---- CONFIG LOAD ----
         if args.load_config:

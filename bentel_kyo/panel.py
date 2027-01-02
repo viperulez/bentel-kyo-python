@@ -15,6 +15,7 @@ Usage:
 
 import hashlib
 import json
+import os
 import serial
 import time
 
@@ -956,9 +957,19 @@ class KyoPanel:
             'checksum_sha256': digest,
             'data': config_dict,
         }
-        with open(filepath, 'w', encoding='utf-8') as f:
-            json.dump(wrapper, f, indent=2, ensure_ascii=False)
-            f.write('\n')
+        tmp = filepath + '.tmp'
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                json.dump(wrapper, f, indent=2, ensure_ascii=False)
+                f.write('\n')
+            os.replace(tmp, filepath)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
         return digest
 
