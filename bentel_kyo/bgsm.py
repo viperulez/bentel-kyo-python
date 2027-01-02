@@ -25,6 +25,7 @@ import time
 
 _PHONE_RE = re.compile(r'^\+?[0-9*#]{1,40}$')
 _VALID_STORES = {'ME', 'MT', 'SM'}
+_FINAL_RESULT_RE = re.compile(r'^(?:ERROR|\+CM[ES] ERROR: ?\d+)$')
 
 BAUD_RATE = 9600
 PARITY = serial.PARITY_EVEN
@@ -71,12 +72,15 @@ class BgsmModule:
         """Strip non-printable / terminal-dangerous characters from modem data."""
         return ''.join(c if c.isprintable() else f'\\x{ord(c):02x}' for c in text)
 
-    def _send_at(self, command, timeout=None):
+    def _send_at(self, command, timeout=None, raw=False):
         """Send an AT command and return the response lines.
 
         Args:
             command: AT command string (with or without trailing \\r)
             timeout: response timeout in seconds (default: AT_TIMEOUT)
+            raw: if True, only check for result codes on standalone lines
+                 (safe for commands whose data may contain ERROR-like text,
+                 e.g. AT+CMGL with SMS bodies)
 
         Returns:
             list of response lines (strings, stripped), or None on error
@@ -104,10 +108,10 @@ class BgsmModule:
 
         try:
             while time.monotonic() < deadline:
-                raw = self.ser.readline()
-                if not raw:
+                raw_bytes = self.ser.readline()
+                if not raw_bytes:
                     break
-                line = raw.decode('ascii', errors='replace').strip()
+                line = raw_bytes.decode('ascii', errors='replace').strip()
                 if not line:
                     continue
                 if self.verbose:
@@ -115,9 +119,14 @@ class BgsmModule:
                 if line == 'OK':
                     lines.append(line)
                     return lines
-                if line == 'ERROR' or line.startswith('+CME ERROR:') or line.startswith('+CMS ERROR:'):
-                    lines.append(line)
-                    return None
+                if not raw:
+                    if line == 'ERROR' or line.startswith('+CME ERROR:') or line.startswith('+CMS ERROR:'):
+                        lines.append(line)
+                        return None
+                else:
+                    if _FINAL_RESULT_RE.fullmatch(line):
+                        lines.append(line)
+                        return None
                 lines.append(line)
         finally:
             self.ser.timeout = old_timeout
@@ -276,7 +285,7 @@ class BgsmModule:
         """
         self._send_at('AT+CMGF=1')
 
-        resp = self._send_at('AT+CMGL="ALL"')
+        resp = self._send_at('AT+CMGL="ALL"', raw=True)
         if resp is None:
             return []
 
@@ -293,7 +302,11 @@ class BgsmModule:
                     status = parts[1].strip().strip('"')
                     sender = parts[2].strip().strip('"') if len(parts) > 2 else ''
                     timestamp = parts[4].strip().strip('"') if len(parts) > 4 else ''
-                    text = resp[i + 1] if i + 1 < len(resp) and not resp[i + 1].startswith('+CMGL:') and resp[i + 1] != 'OK' else ''
+                    # Next line is SMS body — always consume it, regardless of content
+                    text = ''
+                    if i + 1 < len(resp) and not resp[i + 1].startswith('+CMGL:') and resp[i + 1] != 'OK':
+                        text = resp[i + 1]
+                        i += 1
                     messages.append({
                         'index': idx,
                         'status': status,
